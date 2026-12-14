@@ -115,4 +115,40 @@ CREATE TABLE teaching_assignments (
 CREATE INDEX idx_assignments_teacher ON teaching_assignments (teacher_id, semester_id);
 CREATE INDEX idx_assignments_semester ON teaching_assignments (semester_id);
 
+-- ---------------------------------------------------------------------------
+-- Results and attendance
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE scores (
+    id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    student_id    BIGINT NOT NULL,
+    assignment_id BIGINT NOT NULL,
+    class_id      BIGINT NOT NULL,
+    score_type    TEXT NOT NULL CHECK (score_type IN ('regular', 'midterm', 'final')),
+    attempt       SMALLINT NOT NULL DEFAULT 1 CHECK (attempt BETWEEN 1 AND 5),
+    score         NUMERIC(3, 1) NOT NULL CHECK (score BETWEEN 0 AND 10),
+    recorded_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (score_type = 'regular' OR attempt = 1),  -- one midterm / one final per term
+    UNIQUE (student_id, assignment_id, score_type, attempt),
+    -- The score's class must match the assignment's class...
+    FOREIGN KEY (assignment_id, class_id) REFERENCES teaching_assignments (id, class_id),
+    -- ...and the student must be enrolled in that class.
+    FOREIGN KEY (class_id, student_id) REFERENCES class_students (class_id, student_id)
+);
+CREATE INDEX idx_scores_assignment ON scores (assignment_id);
+CREATE INDEX idx_scores_class ON scores (class_id);
+
+-- Only absences and late arrivals are recorded; no row means present.
+CREATE TABLE attendance (
+    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    student_id BIGINT NOT NULL,
+    class_id   BIGINT NOT NULL,
+    date       DATE NOT NULL CHECK (extract(ISODOW FROM date) <> 7),  -- no school on Sunday
+    status     TEXT NOT NULL CHECK (status IN ('excused', 'unexcused', 'late')),
+    note       TEXT,
+    UNIQUE (student_id, date),
+    FOREIGN KEY (class_id, student_id) REFERENCES class_students (class_id, student_id)
+);
+CREATE INDEX idx_attendance_class_date ON attendance (class_id, date);
+
 COMMIT;
