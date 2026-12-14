@@ -151,4 +151,30 @@ CREATE TABLE attendance (
 );
 CREATE INDEX idx_attendance_class_date ON attendance (class_id, date);
 
+-- ---------------------------------------------------------------------------
+-- Fees
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE fee_invoices (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    student_id  BIGINT NOT NULL REFERENCES students (id),
+    semester_id BIGINT NOT NULL REFERENCES semesters (id),
+    fee_type    TEXT NOT NULL
+                CHECK (fee_type IN ('tuition', 'health_insurance', 'facilities', 'activities')),
+    amount      BIGINT NOT NULL CHECK (amount >= 0),
+    due_date    DATE NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (student_id, semester_id, fee_type)
+);
+CREATE INDEX idx_fee_invoices_semester ON fee_invoices (semester_id);
+
+CREATE TABLE payments (
+    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    invoice_id BIGINT NOT NULL REFERENCES fee_invoices (id),
+    amount     BIGINT NOT NULL CHECK (amount > 0),
+    paid_at    TIMESTAMPTZ NOT NULL,
+    method     TEXT NOT NULL CHECK (method IN ('cash', 'bank_transfer'))
+);
+CREATE INDEX idx_payments_invoice ON payments (invoice_id);
+
 COMMIT;
