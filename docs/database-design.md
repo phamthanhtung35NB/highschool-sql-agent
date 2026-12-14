@@ -77,3 +77,105 @@ Các quan hệ chính:
 | `attendance` | `student_id`, `class_id`, `date`, `status` | Chỉ lưu vắng và đi muộn |
 | `fee_invoices` | `student_id`, `semester_id`, `fee_type`, `amount`, `due_date` | Số tiền phải thu (VND) |
 | `payments` | `invoice_id`, `amount`, `paid_at`, `method` | Một khoản thu có thể nộp nhiều lần |
+
+## 4. Ràng buộc toàn vẹn
+
+### 4.1 Ràng buộc trong một dòng (`CHECK`)
+
+| Bất biến | Cách ép |
+| --- | --- |
+| Năm học là hai năm liên tiếp, dạng `YYYY-YYYY` | Domain `school_year_text` |
+| Học kỳ là 1 hoặc 2; ngày kết thúc sau ngày bắt đầu | `CHECK` |
+| Khối 10–12; tên lớp bắt đầu bằng khối (`11A2` thuộc khối 11) | `CHECK` |
+| Điểm từ 0 đến 10 | `CHECK` |
+| Chỉ có một điểm giữa kỳ và một điểm cuối kỳ mỗi môn mỗi học kỳ | `CHECK (score_type = 'regular' OR attempt = 1)` |
+| Không điểm danh vào Chủ nhật | `CHECK` trên `extract(ISODOW FROM date)` |
+| Số tiền phải thu ≥ 0; mỗi lần nộp > 0 | `CHECK` |
+| Vai trò, giới tính, trạng thái, loại điểm, loại khoản thu, hình thức nộp thuộc danh sách cho trước | `CHECK (... IN (...))` |
+
+### 4.2 Ràng buộc duy nhất (`UNIQUE`)
+
+| Bất biến | Khóa |
+| --- | --- |
+| Mỗi học sinh một lớp trong một năm học | `class_students (student_id, school_year)` |
+| Tên lớp không trùng trong một năm học | `classes (name, school_year)` |
+| Mỗi giáo viên chủ nhiệm tối đa một lớp mỗi năm | `classes (homeroom_teacher_id, school_year)` |
+| Một môn ở một lớp trong một học kỳ do một giáo viên dạy | `teaching_assignments (class_id, subject_id, semester_id)` |
+| Không trùng cột điểm | `scores (student_id, assignment_id, score_type, attempt)` |
+| Mỗi học sinh một bản ghi chuyên cần mỗi ngày | `attendance (student_id, date)` |
+| Mỗi loại khoản thu một lần mỗi học sinh mỗi học kỳ | `fee_invoices (student_id, semester_id, fee_type)` |
+
+### 4.3 Ràng buộc xuyên bảng bằng khóa ngoại kép
+
+`CHECK` của PostgreSQL không chứa được truy vấn con, nên các bất biến xuyên bảng được ép bằng **khóa ngoại nhiều cột**. Bảng đích khai báo thêm `UNIQUE (id, ...)` để làm đích cho khóa ngoại.
+
+| Bất biến | Cách ép |
+| --- | --- |
+| Năm học của `class_students` khớp năm học của lớp | FK `(class_id, school_year)` → `classes (id, school_year)` |
+| Lớp và học kỳ của một phân công cùng năm học | FK `(class_id, school_year)` → `classes`; FK `(semester_id, school_year)` → `semesters` |
+| Lớp ghi trên điểm đúng là lớp của phân công | FK `(assignment_id, class_id)` → `teaching_assignments (id, class_id)` |
+| Học sinh có điểm phải học lớp đó | FK `(class_id, student_id)` → `class_students` |
+| Học sinh được điểm danh phải học lớp đó | FK `(class_id, student_id)` → `class_students` |
+
+Cái giá là vài cột lặp lại (`school_year`, `class_id`). Đổi lại, dữ liệu mâu thuẫn không thể tồn tại, và agent có sẵn `class_id` trên bảng điểm nên viết truy vấn theo lớp ngắn hơn.
+
+### 4.4 Bất biến chưa ép ở database
+
+| Bất biến | Lý do chưa ép | Hiện xử lý ở |
+| --- | --- | --- |
+| Tổng tiền đã nộp không vượt số phải thu | Cần trigger tính tổng | Script seed |
+| `role` của tài khoản khớp với loại hồ sơ (giáo viên / học sinh) | Cần thêm cột hằng hoặc trigger | Script seed |
+| Học kỳ trong cùng năm học không chồng ngày | Cần extension `btree_gist` | Script seed |
+
+Agent chỉ đọc dữ liệu, nên các bất biến này không bị phá trong lúc vận hành. Đây là hướng cải thiện nếu hệ thống có chức năng ghi.
+
+## 5. Quy ước nghiệp vụ
+
+- **Điểm trung bình môn học kỳ** theo Thông tư 22/2021/TT-BGDĐT:
+
+  ```text
+  ĐTBmhk = (tổng ĐĐGtx + 2 × ĐĐGgk + 3 × ĐĐGck) / (số ĐĐGtx + 5)
+  ```
+
+  Trong đó `regular` là ĐĐGtx, `midterm` là ĐĐGgk, `final` là ĐĐGck. Thiếu điểm cuối kỳ thì chưa tính được điểm trung bình.
+- **Điểm trung bình không lưu trong database.** Đây là giá trị tính từ điểm thô; lưu sẵn sẽ lệch khi điểm thô thay đổi.
+- **Công nợ** = `fee_invoices.amount` − tổng `payments.amount` của khoản đó. Không lưu cột trạng thái "đã nộp" vì nó lặp lại thông tin của `payments` và có thể lệch.
+- **Chuyên cần** chỉ lưu ngoại lệ: vắng có phép, vắng không phép, đi muộn. Không có dòng nghĩa là có mặt.
+- **"Học kỳ này"** là học kỳ có khoảng ngày chứa ngày hiện tại.
+
+## 6. Quyết định thiết kế
+
+1. **Khóa chính `BIGINT GENERATED ALWAYS AS IDENTITY`**, không dùng `SERIAL`: chuẩn SQL, không ghi đè được giá trị khóa.
+2. **Điểm `NUMERIC(3,1)`**: thang 10 cho phép điểm lẻ như 7.5; kiểu số thực dấu phẩy động sẽ sai khi so sánh bằng.
+3. **Tiền `BIGINT` theo đơn vị VND**: tiền Việt không có phần lẻ.
+4. **Cột `attempt` nằm trong khóa duy nhất của điểm**: một học kỳ có nhiều điểm thường xuyên, thiếu cột này thì điểm thường xuyên thứ hai sẽ trùng khóa với điểm đầu tiên.
+5. **Giá trị liệt kê dùng `TEXT` + `CHECK`** thay vì `ENUM`: dễ thêm giá trị, và LLM đọc được danh sách giá trị hợp lệ ngay trong định nghĩa ràng buộc.
+6. **Mô tả nghiệp vụ đặt trong `COMMENT`** của bảng và cột: tool `get_table_schema` đọc trực tiếp, nên mô tả luôn đi cùng schema, không cần tài liệu riêng cho agent.
+7. **Múi giờ `Asia/Ho_Chi_Minh`** cho database: `CURRENT_DATE` trong truy vấn "học kỳ này" phải theo giờ Việt Nam.
+
+## 7. Chỉ mục
+
+Ngoài chỉ mục tự sinh của khóa chính và `UNIQUE`, thêm chỉ mục cho các khóa ngoại thường dùng để `JOIN` hoặc lọc:
+
+- `teachers (department_id)`, `subjects (department_id)`
+- `teaching_assignments (teacher_id, semester_id)`, `teaching_assignments (semester_id)`: lọc theo giáo viên, phục vụ cả chính sách phân quyền của giáo viên.
+- `scores (assignment_id)`, `scores (class_id)`
+- `attendance (class_id, date)`
+- `fee_invoices (semester_id)`, `payments (invoice_id)`
+
+## 8. Dữ liệu mẫu
+
+Sinh bằng Faker (locale `vi_VN`) với random seed cố định để mọi lần chạy cho cùng dữ liệu, và đáp án của bộ câu hỏi đánh giá không đổi.
+
+| Thành phần | Quy mô |
+| --- | --- |
+| Năm học | 2025-2026 (đủ hai học kỳ), 2026-2027 (đang ở học kỳ 1) |
+| Lớp | Khoảng 12 lớp mỗi năm, 4 lớp mỗi khối |
+| Học sinh | 420 mỗi năm học (35 mỗi lớp), tổng khoảng 560: khối 10, 11 lên lớp; khối 12 năm trước đã tốt nghiệp; một số chuyển trường hoặc thôi học; khối 10 mới nhập học |
+| Giáo viên | 30, chia theo 5 tổ bộ môn |
+| Chuyên cần, khoản thu | Phân bố có chủ đích: một số học sinh vắng nhiều, một số khoản thu học kỳ hiện tại chưa nộp hoặc nộp thiếu |
+| Môn tính điểm | 10 môn |
+| Điểm | Học kỳ đã kết thúc có đủ thường xuyên, giữa kỳ, cuối kỳ; học kỳ hiện tại chưa có điểm cuối kỳ |
+| Tài khoản demo | `admin`, `gv01` (giáo viên), `hs001`, `hs002` (học sinh) |
+
+Dữ liệu được sinh theo một "ngày hiện tại" cố định thay vì ngày chạy script, nên chạy lại vào hôm khác vẫn cho cùng dữ liệu. Toàn bộ là dữ liệu giả.
