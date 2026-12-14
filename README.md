@@ -42,7 +42,7 @@ Tổng cộng 13 bảng, có khóa ngoại, ràng buộc `UNIQUE` và `CHECK` (v
 | --- | --- | --- |
 | Ngôn ngữ | Python 3.12 | Toàn bộ backend và agent |
 | Agent framework | LangGraph, LangChain | Xây dựng workflow agent dạng graph, quản lý tool calling |
-| LLM | Google Gemini (`langchain-google-genai`) | Hiểu câu hỏi, sinh SQL, diễn đạt câu trả lời; model cấu hình qua biến môi trường |
+| LLM | Ollama tự host (`langchain-ollama`), mặc định `qwen2.5:3b`; đổi sang Google Gemini bằng `LLM_PROVIDER=gemini` | Hiểu câu hỏi, sinh SQL, diễn đạt câu trả lời |
 | Database | PostgreSQL 16 (Docker) | Lưu dữ liệu trường học; Row-Level Security và role chỉ đọc |
 | SQL validation | sqlglot | Phân tích cú pháp SQL, chặn câu lệnh ghi, DDL và hàm ngoài allowlist |
 | Memory | LangGraph `PostgresSaver` | Lưu hội thoại theo từng session trên database riêng |
