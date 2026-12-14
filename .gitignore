@@ -1,0 +1,33 @@
+# Local notes & assistant config (never commit)
+scratch/
+CLAUDE.md
+.claude/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Generated data & logs
+*.dump
+*.sql.gz
+logs/
+*.log
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
