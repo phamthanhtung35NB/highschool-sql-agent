@@ -10,6 +10,7 @@ date the script runs. Connection settings come from the environment or .env.
 
 from __future__ import annotations
 
+import math
 import os
 import random
 from collections.abc import Iterable, Sequence
@@ -28,6 +29,9 @@ TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 
 PREVIOUS_YEAR = "2025-2026"
 CURRENT_YEAR = "2026-2027"
+GRADES = (10, 11, 12)
+SECTIONS = ("A1", "A2", "A3", "A4")
+CLASS_SIZE = 35
 
 TABLES = tuple(
     "payments fee_invoices attendance scores teaching_assignments class_students classes"
@@ -136,6 +140,15 @@ class Semester:
         return self.end < AS_OF
 
 
+@dataclass
+class Student:
+    id: int
+    gender: str
+    ability: float
+    birth: date
+    status: str = "studying"
+
+
 class Generator:
     def __init__(self, demo_password_hash: str) -> None:
         self.rng = random.Random(SEED)
@@ -175,6 +188,8 @@ class Generator:
         self.add_user("admin", "admin")
         self.build_organisation()
         self.build_calendar()
+        self.build_classes_and_students()
+        self.build_teaching_assignments()
         return self.rows
 
     def build_organisation(self) -> None:
@@ -214,6 +229,127 @@ class Generator:
         for i, (year, term, start, end) in enumerate(SEMESTERS, start=1):
             self.rows["semesters"].append((i, year, term, start, end))
             self.semesters.append(Semester(i, year, term, start, end))
+
+    def build_classes_and_students(self) -> None:
+        """Two school years. Cohorts move up one grade; grade 12 graduates."""
+        self.class_ids: dict[tuple[str, str], int] = {}
+        self.class_grade: dict[int, int] = {}
+        self.enrolment: dict[int, list[Student]] = {}  # class_id -> students
+
+        # Homeroom teachers follow their cohort: 10A1's teacher takes 11A1 next year.
+        teacher_ids = list(range(2, len(TEACHER_SUBJECTS) + 1))
+        self.rng.shuffle(teacher_ids)
+        homeroom_prev = {f"{g}{s}": None for g in GRADES for s in SECTIONS}
+        names = list(homeroom_prev)
+        homeroom_prev.update(zip(names, [1] + teacher_ids[:11], strict=True))  # gv01 → 10A1
+        homeroom_curr = {}
+        for section in SECTIONS:
+            homeroom_curr[f"11{section}"] = homeroom_prev[f"10{section}"]
+            homeroom_curr[f"12{section}"] = homeroom_prev[f"11{section}"]
+            homeroom_curr[f"10{section}"] = homeroom_prev[f"12{section}"]
+
+        for year, homerooms in ((PREVIOUS_YEAR, homeroom_prev), (CURRENT_YEAR, homeroom_curr)):
+            for grade in GRADES:
+                for section in SECTIONS:
+                    name = f"{grade}{section}"
+                    class_id = len(self.rows["classes"]) + 1
+                    self.rows["classes"].append((class_id, name, grade, year, homerooms[name]))
+                    self.class_ids[(year, name)] = class_id
+                    self.class_grade[class_id] = grade
+                    self.enrolment[class_id] = []
+
+        # Cohorts by grade in the previous year; student 1 and 2 (hs001, hs002) land in 10A1.
+        cohorts = {
+            grade: self.new_students(len(SECTIONS) * CLASS_SIZE, 2025 - (grade - 10) - 15)
+            for grade in GRADES
+        }
+        new_grade_10 = self.new_students(len(SECTIONS) * CLASS_SIZE, 2011)
+
+        leavers = self.rng.sample([s for s in cohorts[10] + cohorts[11] if s.id > 2], 4)
+        for student, status in zip(
+            leavers, ("transferred", "transferred", "dropped_out", "dropped_out"), strict=True
+        ):
+            student.status = status
+        for student in cohorts[12]:
+            student.status = "graduated"
+
+        for grade, cohort in cohorts.items():
+            self.enrol(PREVIOUS_YEAR, grade, cohort)
+            if grade < 12:
+                self.enrol(CURRENT_YEAR, grade + 1, cohort, skip={s.id for s in leavers})
+        self.enrol(CURRENT_YEAR, 10, new_grade_10)
+
+        for student in [s for c in cohorts.values() for s in c] + new_grade_10:
+            user_id = self.add_user(f"hs{student.id:03d}", "student")
+            self.rows["students"].append(
+                (
+                    student.id,
+                    user_id,
+                    f"HS{student.id:04d}",
+                    self.full_name(student.gender),
+                    student.gender,
+                    student.birth,
+                    self.address(),
+                    student.status,
+                )
+            )
+
+    def new_students(self, count: int, birth_year: int) -> list[Student]:
+        start = getattr(self, "_next_student_id", 1)
+        self._next_student_id = start + count
+        students = []
+        for sid in range(start, start + count):
+            gender = self.rng.choice("MF")
+            ability = min(9.3, max(3.5, self.rng.gauss(6.8, 1.2)))
+            students.append(Student(sid, gender, ability, self.birth_date(birth_year)))
+        return students
+
+    def enrol(
+        self, year: str, grade: int, cohort: list[Student], skip: set[int] | None = None
+    ) -> None:
+        """Fill sections in order: the first CLASS_SIZE students go to A1, and so on."""
+        for index, student in enumerate(cohort):
+            if skip and student.id in skip:
+                continue
+            class_id = self.class_ids[(year, f"{grade}{SECTIONS[index // CLASS_SIZE]}")]
+            self.enrolment[class_id].append(student)
+            self.rows["class_students"].append((class_id, student.id, year))
+
+    def build_teaching_assignments(self) -> None:
+        """One teacher per class and subject for the whole year, load split evenly.
+
+        gv01 (teacher 1) always teaches MATH in 10A1 and 11A1, and nowhere else.
+        """
+        self.assignments: list[tuple[int, int, str, Semester]] = []  # id, class, subject, sem
+        for year in (PREVIOUS_YEAR, CURRENT_YEAR):
+            classes = [self.class_ids[(year, f"{g}{s}")] for g in GRADES for s in SECTIONS]
+            for subject, teachers in self.teachers_by_subject.items():
+                ordered = list(classes)
+                pool = list(teachers)
+                if subject == "MATH":
+                    first = [self.class_ids[(year, "10A1")], self.class_ids[(year, "11A1")]]
+                    ordered = first + [c for c in classes if c not in first]
+                    rest = pool[1:]
+                    self.rng.shuffle(rest)
+                    pool = [1] + rest
+                else:
+                    self.rng.shuffle(pool)
+                per_teacher = math.ceil(len(ordered) / len(pool))
+                teacher_of = {c: pool[i // per_teacher] for i, c in enumerate(ordered)}
+                for semester in (s for s in self.semesters if s.school_year == year):
+                    for class_id in classes:
+                        assignment_id = len(self.rows["teaching_assignments"]) + 1
+                        self.rows["teaching_assignments"].append(
+                            (
+                                assignment_id,
+                                teacher_of[class_id],
+                                class_id,
+                                self.subject_ids[subject],
+                                semester.id,
+                                year,
+                            )
+                        )
+                        self.assignments.append((assignment_id, class_id, subject, semester))
 
 
 # ---------------------------------------------------------------------------
