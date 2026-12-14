@@ -71,3 +71,9 @@ load_context -> guard --(vi phạm)--> refuse
 - **respond / refuse**: trả câu trả lời kèm phạm vi dữ liệu, hoặc trả lỗi có mã rõ ràng.
 
 Bảo mật được thực hiện nhiều lớp: vai trò lấy từ JWT (không lấy từ nội dung chat), guard phân loại yêu cầu, SQL validator nằm bên trong tool thực thi, và ở tầng database mỗi vai trò dùng một login chỉ có quyền `SELECT` kết hợp Row-Level Security.
+
+## Tài liệu
+
+- [Tổng quan dự án](docs/overview.md): bài toán, người dùng, luồng xử lý, các khối công việc.
+- [Thiết kế database](docs/database-design.md): sơ đồ quan hệ, ràng buộc toàn vẹn, quy ước nghiệp vụ, dữ liệu mẫu.
+- [Thiết kế hệ thống](docs/system-design.md): kiến trúc agent, phân quyền và bảo mật, ngữ cảnh hội thoại, tracing, API.
