@@ -1,0 +1,28 @@
+name: highschool-sql-agent
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: hs-sql-agent-db
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+      PGTZ: Asia/Ho_Chi_Minh
+      POSTGRES_DB: ${POSTGRES_DB:-school}
+      POSTGRES_USER: ${POSTGRES_USER:-school_owner}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5440}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      # Init scripts run only on an empty volume. Reset with: docker compose down -v
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/schema_comments.sql:/docker-entrypoint-initdb.d/02-schema-comments.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  db-data:
