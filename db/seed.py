@@ -74,6 +74,18 @@ SEMESTERS = (
     (CURRENT_YEAR, 2, date(2027, 1, 18), date(2027, 5, 31)),
 )
 
+HOLIDAYS = {
+    date(2026, 1, 1),
+    date(2026, 4, 27),
+    date(2026, 4, 30),
+    date(2026, 5, 1),
+    *(date(2026, 2, 14) + timedelta(days=i) for i in range(9)),  # Tết 2026
+}
+
+TUITION_BY_GRADE = {10: 1_200_000, 11: 1_300_000, 12: 1_400_000}
+FACILITIES_FEE = 300_000
+ACTIVITIES_FEE = 250_000
+HEALTH_INSURANCE_FEE = 884_520  # billed once per year, in term 1
 
 FAMILY_NAMES = "Nguyễn Trần Lê Phạm Hoàng Huỳnh Phan Vũ Võ Đặng Bùi Đỗ Hồ Ngô Dương Lý".split()
 FAMILY_WEIGHTS = (30, 11, 9, 7, 5, 4, 4, 4, 3, 2, 2, 2, 2, 2, 1, 1)
@@ -95,6 +107,7 @@ WARDS = tuple(
     "Cầu Giấy, Đống Đa, Ba Đình, Thanh Xuân, Hai Bà Trưng, Hoàng Mai, Long Biên, Tây Hồ,"
     " Hoàn Kiếm, Nghĩa Đô".split(", ")
 )
+EXCUSED_NOTES = ("Ốm", "Việc gia đình", "Khám bệnh", "Có giấy phép của phụ huynh")
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +129,17 @@ def load_env(path: Path) -> None:
 
 def at(day: date, hour: int, minute: int = 0) -> datetime:
     return datetime.combine(day, time(hour, minute), tzinfo=TZ)
+
+
+def school_days(start: date, end: date) -> list[date]:
+    """Monday to Saturday between start and end (inclusive), excluding holidays."""
+    days = []
+    day = start
+    while day <= end:
+        if day.isoweekday() != 7 and day not in HOLIDAYS:
+            days.append(day)
+        day += timedelta(days=1)
+    return days
 
 
 @dataclass(frozen=True)
@@ -175,6 +199,14 @@ class Generator:
     def phone(self) -> str:
         return "09" + "".join(str(self.rng.randrange(10)) for _ in range(8))
 
+    def poisson(self, mean: float) -> int:
+        limit, k, p = math.exp(-mean), 0, 1.0
+        while True:
+            p *= self.rng.random()
+            if p <= limit:
+                return k
+            k += 1
+
     def add_user(self, username: str, role: str) -> int:
         user_id = len(self.rows["users"]) + 1
         self.rows["users"].append(
@@ -190,6 +222,9 @@ class Generator:
         self.build_calendar()
         self.build_classes_and_students()
         self.build_teaching_assignments()
+        self.build_scores()
+        self.build_attendance()
+        self.build_fees()
         return self.rows
 
     def build_organisation(self) -> None:
@@ -229,6 +264,8 @@ class Generator:
         for i, (year, term, start, end) in enumerate(SEMESTERS, start=1):
             self.rows["semesters"].append((i, year, term, start, end))
             self.semesters.append(Semester(i, year, term, start, end))
+
+    # -- classes, students, enrolment ----------------------------------------
 
     def build_classes_and_students(self) -> None:
         """Two school years. Cohorts move up one grade; grade 12 graduates."""
@@ -315,6 +352,8 @@ class Generator:
             self.enrolment[class_id].append(student)
             self.rows["class_students"].append((class_id, student.id, year))
 
+    # -- teaching ---------------------------------------------------------------
+
     def build_teaching_assignments(self) -> None:
         """One teacher per class and subject for the whole year, load split evenly.
 
@@ -350,6 +389,163 @@ class Generator:
                             )
                         )
                         self.assignments.append((assignment_id, class_id, subject, semester))
+
+    # -- results ---------------------------------------------------------------
+
+    def build_scores(self) -> None:
+        affinity: dict[tuple[int, str], float] = {}
+        for assignment_id, class_id, subject, semester in self.assignments:
+            if not semester.has_data:
+                continue
+            regular_count, offset = self.subject_info[subject]
+            if not semester.finished:
+                regular_count = 2  # term in progress: two regular scores so far
+            span = (semester.data_end - semester.start).days
+            for student in self.enrolment[class_id]:
+                key = (student.id, subject)
+                if key not in affinity:
+                    affinity[key] = self.rng.gauss(0, 0.6)
+                base = student.ability + offset + affinity[key]
+
+                def score(noise: float, step: float, _base: float = base) -> float:
+                    value = min(10.0, max(0.0, _base + self.rng.gauss(0, noise)))
+                    return round(round(value / step) * step, 1)
+
+                entries = [
+                    (
+                        "regular",
+                        n,
+                        score(0.9, 0.5),
+                        semester.start + timedelta(days=span * n // (regular_count + 1)),
+                    )
+                    for n in range(1, regular_count + 1)
+                ]
+                entries.append(("midterm", 1, score(0.8, 0.1), semester.start + timedelta(weeks=8)))
+                if semester.finished:
+                    entries.append(("final", 1, score(0.8, 0.1), semester.end - timedelta(days=14)))
+                for score_type, attempt, value, day in entries:
+                    self.rows["scores"].append(
+                        (
+                            len(self.rows["scores"]) + 1,
+                            student.id,
+                            assignment_id,
+                            class_id,
+                            score_type,
+                            attempt,
+                            value,
+                            at(day, 8 + self.rng.randrange(9), self.rng.randrange(60)),
+                        )
+                    )
+
+    def build_attendance(self) -> None:
+        current = next(s for s in self.semesters if s.school_year == CURRENT_YEAR and s.term == 1)
+        current_classes = [cid for (year, _), cid in self.class_ids.items() if year == CURRENT_YEAR]
+        chronic = set(
+            self.rng.sample(
+                [s.id for cid in current_classes for s in self.enrolment[cid] if s.id > 2], 8
+            )
+        )
+        statuses, weights = ("excused", "late", "unexcused"), (5, 3, 2)
+
+        for semester in (s for s in self.semesters if s.has_data):
+            days = school_days(semester.start, semester.data_end)
+            for (year, _), class_id in self.class_ids.items():
+                if year != semester.school_year:
+                    continue
+                for student in self.enrolment[class_id]:
+                    count = self.poisson(3)
+                    if semester is current and student.id in chronic:
+                        count = max(count, 8 + self.poisson(4))
+                    if semester is current and student.id == 1:
+                        count = max(count, 2)  # hs001 has some attendance records
+                    for day in sorted(self.rng.sample(days, count)):
+                        status = self.rng.choices(statuses, weights)[0]
+                        note = self.rng.choice(EXCUSED_NOTES) if status == "excused" else None
+                        self.rows["attendance"].append(
+                            (
+                                len(self.rows["attendance"]) + 1,
+                                student.id,
+                                class_id,
+                                day,
+                                status,
+                                note,
+                            )
+                        )
+
+    # -- fees ---------------------------------------------------------------------
+
+    def build_fees(self) -> None:
+        for semester in (s for s in self.semesters if s.has_data):
+            due = semester.start + timedelta(days=30)
+            for (year, _), class_id in self.class_ids.items():
+                if year != semester.school_year:
+                    continue
+                grade = self.class_grade[class_id]
+                fees = [
+                    ("tuition", TUITION_BY_GRADE[grade]),
+                    ("facilities", FACILITIES_FEE),
+                    ("activities", ACTIVITIES_FEE),
+                ]
+                if semester.term == 1:
+                    fees.append(("health_insurance", HEALTH_INSURANCE_FEE))
+                for student in self.enrolment[class_id]:
+                    for fee_type, amount in fees:
+                        invoice_id = len(self.rows["fee_invoices"]) + 1
+                        self.rows["fee_invoices"].append(
+                            (
+                                invoice_id,
+                                student.id,
+                                semester.id,
+                                fee_type,
+                                amount,
+                                due,
+                                at(semester.start, 7),
+                            )
+                        )
+                        self.add_payments(
+                            invoice_id,
+                            amount,
+                            semester,
+                            due,
+                            self.payment_outcome(student.id, fee_type, semester),
+                        )
+
+    def payment_outcome(self, student_id: int, fee_type: str, semester: Semester) -> str:
+        if student_id == 2:
+            return "full"  # hs002 always pays in full
+        if not semester.finished:
+            if student_id == 1 and fee_type == "facilities":
+                return "none"  # hs001 owes the current facilities fee
+            return self.rng.choices(("full", "partial", "none"), (70, 15, 15))[0]
+        return self.rng.choices(("full", "partial"), (95, 5))[0]
+
+    def add_payments(
+        self, invoice_id: int, amount: int, semester: Semester, due: date, outcome: str
+    ) -> None:
+        if outcome == "none" or amount == 0:
+            return
+        if outcome == "full":
+            parts = [amount] if self.rng.random() < 0.8 else self.split(amount)
+        else:
+            parts = [round(amount * self.rng.uniform(0.3, 0.8), -3)]
+        last_day = min(due + timedelta(days=20), semester.data_end)
+        window = max(0, (last_day - semester.start).days)
+        days = sorted(semester.start + timedelta(days=self.rng.randint(0, window)) for _ in parts)
+        for part, day in zip(parts, days, strict=True):
+            method = "bank_transfer" if self.rng.random() < 0.6 else "cash"
+            self.rows["payments"].append(
+                (
+                    len(self.rows["payments"]) + 1,
+                    invoice_id,
+                    int(part),
+                    at(day, 8 + self.rng.randrange(10), self.rng.randrange(60)),
+                    method,
+                )
+            )
+
+    def split(self, amount: int) -> list[int]:
+        first = int(round(amount * self.rng.uniform(0.3, 0.7), -3))
+        return [first, amount - first]
 
 
 # ---------------------------------------------------------------------------
