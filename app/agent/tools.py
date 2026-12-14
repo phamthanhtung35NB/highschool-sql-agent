@@ -1,0 +1,192 @@
+"""Tools the LLM can call: schema discovery and SQL execution.
+
+Identity (user_id, role) is read from the run config, never from tool arguments,
+so the model cannot choose whose data it reads. Every query runs through the
+caller's role login, so the database decides which tables, columns and rows
+are visible.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool, tool
+
+from app.config import Role
+from app.db import Database
+from app.errors import AgentError, ErrorCode
+
+_TABLES_SQL = """
+    SELECT c.relname, coalesce(obj_description(c.oid, 'pg_class'), '')
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind = 'r'
+      AND has_any_column_privilege(c.oid, 'SELECT')
+    ORDER BY c.relname
+"""
+
+# information_schema.columns only lists columns the current login may read.
+_COLUMNS_SQL = """
+    SELECT c.table_name, c.column_name, c.data_type, c.is_nullable = 'YES',
+           coalesce(col_description(format('public.%%I', c.table_name)::regclass,
+                                    c.ordinal_position), '')
+    FROM information_schema.columns c
+    WHERE c.table_schema = 'public' AND c.table_name = ANY(%s)
+    ORDER BY c.table_name, c.ordinal_position
+"""
+
+_CONSTRAINTS_SQL = """
+    SELECT conrelid::regclass::text, contype, pg_get_constraintdef(oid)
+    FROM pg_constraint
+    WHERE connamespace = 'public'::regnamespace AND conrelid::regclass::text = ANY(%s)
+    ORDER BY 1, contype
+"""
+
+# All column names, including ones the login cannot read (pg_attribute is public).
+_ALL_COLUMNS_SQL = """
+    SELECT attrelid::regclass::text, attname
+    FROM pg_attribute
+    WHERE attrelid = ANY(%s::regclass[]) AND attnum > 0 AND NOT attisdropped
+"""
+
+_ENUM_CHECK = re.compile(r"\(\(?(\w+)\s*=\s*ANY\s*\(ARRAY\[(.+?)\]\)\)")
+_QUOTED = re.compile(r"'([^']*)'::")
+
+
+def identity(config: RunnableConfig) -> tuple[Role, int]:
+    configurable = config.get("configurable", {})
+    try:
+        return configurable["role"], int(configurable["user_id"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise AgentError(ErrorCode.FORBIDDEN_SCOPE, detail="missing caller identity") from exc
+
+
+class SchemaCatalog:
+    """Schema as seen by each role. Same for every user of a role, so cached per role."""
+
+    def __init__(self, db: Database):
+        self.db = db
+        self._tables: dict[Role, dict[str, str]] = {}
+        self._overview: dict[Role, str] = {}
+
+    def tables(self, role: Role, user_id: int) -> dict[str, str]:
+        if role not in self._tables:
+            result = self.db.run_readonly(role, user_id, _TABLES_SQL)
+            self._tables[role] = {name: comment for name, comment in result.rows}
+        return self._tables[role]
+
+    def _columns(self, role: Role, user_id: int, names: list[str]) -> dict[str, list[list]]:
+        result = self.db.run_readonly(role, user_id, _COLUMNS_SQL, (names,), max_rows=1000)
+        columns: dict[str, list[list]] = {}
+        for table, *rest in result.rows:
+            columns.setdefault(table, []).append(rest)
+        return columns
+
+    def _constraints(self, role: Role, user_id: int, names: list[str]) -> dict[str, list[str]]:
+        """Constraint definitions, minus those that mention columns hidden from the role."""
+        visible = {
+            table: {col[0] for col in cols}
+            for table, cols in self._columns(role, user_id, names).items()
+        }
+        hidden: dict[str, set[str]] = {}
+        all_columns = self.db.run_readonly(role, user_id, _ALL_COLUMNS_SQL, (names,), max_rows=1000)
+        for table, column in all_columns.rows:
+            if column not in visible.get(table, set()):
+                hidden.setdefault(table, set()).add(column)
+        result = self.db.run_readonly(role, user_id, _CONSTRAINTS_SQL, (names,), max_rows=1000)
+        constraints: dict[str, list[str]] = {}
+        for table, _kind, definition in result.rows:
+            words = set(re.findall(r"\w+", definition))
+            if not words & hidden.get(table, set()):
+                constraints.setdefault(table, []).append(definition)
+        return constraints
+
+    @staticmethod
+    def enum_values(definitions: list[str]) -> dict[str, list[str]]:
+        """Allowed text values per column, from CHECK (col = ANY (ARRAY[...]))."""
+        values = {}
+        for definition in definitions:
+            for column, items in _ENUM_CHECK.findall(definition):
+                quoted = _QUOTED.findall(items)
+                if quoted:
+                    values[column] = quoted
+        return values
+
+    def describe(self, role: Role, user_id: int, names: list[str]) -> str:
+        visible = self.tables(role, user_id)
+        wanted = [n for n in names if n in visible]
+        unknown = [n for n in names if n not in visible]
+        columns = self._columns(role, user_id, wanted)
+        constraints = self._constraints(role, user_id, wanted)
+        parts = []
+        for name in wanted:
+            lines = [f"TABLE {name}: {visible[name]}"]
+            for column, data_type, nullable, comment in columns.get(name, []):
+                null = "" if nullable else " NOT NULL"
+                note = f" -- {comment}" if comment else ""
+                lines.append(f"  {column} {data_type}{null}{note}")
+            for definition in constraints.get(name, []):
+                lines.append(f"  {definition}")
+            parts.append("\n".join(lines))
+        if unknown:
+            parts.append(f"Không có quyền xem hoặc không tồn tại: {', '.join(unknown)}")
+        return "\n\n".join(parts)
+
+    def overview(self, role: Role, user_id: int) -> str:
+        """One line per visible table: columns, with allowed values for enum columns."""
+        if role not in self._overview:
+            names = list(self.tables(role, user_id))
+            columns = self._columns(role, user_id, names)
+            constraints = self._constraints(role, user_id, names)
+            lines = []
+            for name in names:
+                enums = self.enum_values(constraints.get(name, []))
+                cols = []
+                for column, *_ in columns.get(name, []):
+                    allowed = enums.get(column)
+                    cols.append(f"{column}[{'|'.join(allowed)}]" if allowed else column)
+                lines.append(f"- {name}({', '.join(cols)})")
+            self._overview[role] = "\n".join(lines)
+        return self._overview[role]
+
+
+def check_read_only(sql: str) -> str:
+    """Minimal pre-check before the full validator: a single SELECT or WITH statement."""
+    statement = sql.strip().rstrip(";").strip()
+    if not statement:
+        raise AgentError(ErrorCode.INVALID_SQL, detail="empty query")
+    if ";" in statement:
+        raise AgentError(ErrorCode.INVALID_SQL, detail="only one statement is allowed")
+    first = statement.split(None, 1)[0].lower()
+    if first not in {"select", "with"}:
+        code = ErrorCode.INVALID_SQL if first.startswith("(") else ErrorCode.FORBIDDEN_WRITE
+        raise AgentError(code, detail=f"only SELECT queries are allowed, got {first.upper()}")
+    return statement
+
+
+def make_tools(db: Database, catalog: SchemaCatalog) -> list[BaseTool]:
+    @tool
+    def list_tables(config: RunnableConfig) -> str:
+        """Liệt kê các bảng bạn được phép truy vấn, kèm mô tả ngắn."""
+        role, user_id = identity(config)
+        tables = catalog.tables(role, user_id)
+        return "\n".join(f"- {name}: {comment}" for name, comment in tables.items())
+
+    @tool
+    def get_table_schema(tables: list[str], config: RunnableConfig) -> str:
+        """Xem cột, kiểu dữ liệu, mô tả và ràng buộc (giá trị hợp lệ) của các bảng."""
+        role, user_id = identity(config)
+        return catalog.describe(role, user_id, tables)
+
+    @tool
+    def run_sql_query(sql: str, config: RunnableConfig) -> str:
+        """Chạy một câu SELECT (PostgreSQL) và trả kết quả dạng JSON (tối đa 100 dòng)."""
+        role, user_id = identity(config)
+        result = db.run_readonly(role, user_id, check_read_only(sql))
+        payload: dict[str, Any] = result.to_dict()
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+    return [list_tables, get_table_schema, run_sql_query]
