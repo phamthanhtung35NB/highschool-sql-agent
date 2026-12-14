@@ -1,0 +1,23 @@
+[project]
+name = "highschool-sql-agent"
+version = "0.1.0"
+description = "Natural-language SQL agent for a high school database"
+requires-python = ">=3.12"
+dependencies = [
+    "bcrypt>=5.1.0",
+    "faker>=40.69.0",
+    "psycopg[binary]>=3.3.10",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
