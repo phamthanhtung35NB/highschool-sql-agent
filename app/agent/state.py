@@ -14,7 +14,8 @@ class AgentState(MessagesState):
     session_id: str | None
     profile: dict[str, Any]  # who is asking, current semester; see context.load_profile
     intent: str | None
-    last_sql: str | None
+    last_sql: str | None  # SQL of the current turn only
+    previous_sql: str | None  # last SQL of earlier turns, for follow-up questions
     last_row_count: int | None
     last_preview: dict[str, Any] | None  # columns and first rows of the last result
     retry_count: int

@@ -65,6 +65,11 @@ class Agent:
             "intent": None,
             "retry_count": 0,
             "nudge_count": 0,
+            # SQL of this turn starts empty; the last SQL that ran moves to previous_sql
+            # so follow-up questions can build on it.
+            "previous_sql": state.get("last_sql") or state.get("previous_sql"),
+            "last_sql": None,
+            "last_row_count": None,
             "last_preview": None,
             "error": None,
             "result": None,
@@ -81,7 +86,9 @@ class Agent:
 
     def agent(self, state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         schema = self.catalog.overview(state["role"], state["user_id"])
-        system = SystemMessage(build_system_prompt(state["profile"], schema, state.get("last_sql")))
+        system = SystemMessage(
+            build_system_prompt(state["profile"], schema, state.get("previous_sql"))
+        )
         history = [system, *prompt_history(state["messages"], self.settings.history_turns)]
         reply = self.llm.invoke(history, config)
         nudge = self._nudge_for(state, reply)
