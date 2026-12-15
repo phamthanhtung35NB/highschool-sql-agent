@@ -68,8 +68,9 @@ Nguyên tắc xuyên suốt: **không tin LLM**. Mọi giới hạn quan trọng
 | 6 | Tracing và logging | Trace trên LangSmith, log JSON | [system-design.md §6](system-design.md#6-tracing-và-logging) |
 | 7 | API | Đăng nhập, tạo phiên, hỏi đáp | [system-design.md §7](system-design.md#7-api) |
 | 8 | Đánh giá | Test validator và phân quyền, bộ câu hỏi mẫu | [system-design.md §9](system-design.md#9-kiểm-thử) |
+| 9 | Giao diện web | Đăng nhập, hỏi đáp theo phiên, hiển thị SQL, bảng kết quả, lời từ chối | [frontend-design.md](frontend-design.md) |
 
-Thứ tự làm: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8. Phân quyền tầng database (khối 2) làm ngay sau schema và trước agent, vì đây là phần dễ sai nhất và là chốt chặn cuối cùng.
+Thứ tự làm: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 9 → 8. Giao diện web (khối 9) chỉ gọi API nên làm sau khối 7. Phân quyền tầng database (khối 2) làm ngay sau schema và trước agent, vì đây là phần dễ sai nhất và là chốt chặn cuối cùng.
 
 ## 6. Tiêu chí hoàn thành
 
@@ -82,4 +83,4 @@ Thứ tự làm: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8. Phân quyền tầ
 | Ngữ cảnh | Hiểu câu hỏi tiếp theo; hai phiên không lẫn dữ liệu |
 | Tracing | Xem được từng bước, tool call, SQL, thời gian xử lý, lý do từ chối |
 
-Ngoài phạm vi: giao diện web, ghi hoặc sửa dữ liệu qua agent, vẽ biểu đồ, triển khai production.
+Ngoài phạm vi: ghi hoặc sửa dữ liệu qua agent, vẽ biểu đồ, triển khai production.
