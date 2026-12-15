@@ -12,14 +12,13 @@ from typing import Any
 from app.config import Role
 from app.db import Database
 
-_SEMESTER_SQL = """
-    SELECT school_year, term, start_date, end_date FROM semesters
-    WHERE start_date <= CURRENT_DATE
-    ORDER BY start_date DESC LIMIT 1
+_SEMESTERS_SQL = """
+    SELECT id, school_year, term, start_date, end_date FROM semesters
+    ORDER BY start_date
 """
 
 _STUDENT_SQL = """
-    SELECT s.id, s.student_code, s.full_name, c.name
+    SELECT s.id, s.student_code, s.full_name, c.name, c.id
     FROM students s
     LEFT JOIN class_students cs ON cs.student_id = s.id AND cs.school_year = %s
     LEFT JOIN classes c ON c.id = cs.class_id
@@ -31,10 +30,12 @@ _TEACHER_SQL = """
     WHERE id = app_private.current_teacher_id()
 """
 
-_HOMEROOM_SQL = "SELECT name FROM classes WHERE homeroom_teacher_id = %s AND school_year = %s"
+_HOMEROOM_SQL = """
+    SELECT name, id FROM classes WHERE homeroom_teacher_id = %s AND school_year = %s
+"""
 
 _TEACHING_SQL = """
-    SELECT DISTINCT c.name, su.name
+    SELECT DISTINCT c.name, su.name, c.id
     FROM teaching_assignments ta
     JOIN classes c ON c.id = ta.class_id
     JOIN subjects su ON su.id = ta.subject_id
@@ -48,39 +49,74 @@ def previous_school_year(school_year: str) -> str:
     return f"{start - 1}-{start}"
 
 
-def load_profile(db: Database, role: Role, user_id: int) -> dict[str, Any]:
-    semester = db.run_readonly(role, user_id, _SEMESTER_SQL).rows
-    year, term, start, end = semester[0] if semester else (None, None, None, None)
-    today = date.today()
-    profile: dict[str, Any] = {
-        "today": today.isoformat(),
-        "school_year": year,
-        "previous_school_year": previous_school_year(year) if year else None,
-        "semester": (
+def semester_facts(rows: list[list[Any]], today: date) -> dict[str, Any]:
+    """Current semester (the latest one already started) and a listing with ids.
+
+    Small models pick the wrong year or term when they have to derive it, so the
+    prompt names every semester id and marks the current one explicitly.
+    """
+    started = [r for r in rows if date.fromisoformat(str(r[3])) <= today]
+    current = started[-1] if started else (rows[0] if rows else None)
+    facts: dict[str, Any] = {"semester_lines": "", "current_semester_id": None}
+    if current is None:
+        facts.update(school_year=None, previous_school_year=None, semester="không rõ học kỳ")
+        return facts
+    sem_id, year, term, start, end = current
+    in_progress = date.fromisoformat(str(end)) >= today
+    facts.update(
+        school_year=year,
+        previous_school_year=previous_school_year(year),
+        current_semester_id=sem_id,
+        current_start=str(start),
+        current_end=str(end),
+        semester=(
             f"học kỳ {term} năm học {year} ({start} → {end})"
-            if year and end and date.fromisoformat(end) >= today
-            else "không có học kỳ nào đang diễn ra"
+            if in_progress
+            else f"đang nghỉ, học kỳ gần nhất là học kỳ {term} năm học {year}"
         ),
-    }
+    )
+    lines = []
+    for r_id, r_year, r_term, r_start, r_end in rows:
+        if r_id == sem_id:
+            mark = "  ← HỌC KỲ NÀY" if in_progress else "  ← học kỳ gần nhất"
+        elif date.fromisoformat(str(r_start)) > today:
+            mark = "  (chưa bắt đầu, chưa có dữ liệu)"
+        else:
+            mark = ""
+        lines.append(f"- id={r_id}: học kỳ {r_term} năm học {r_year} ({r_start} → {r_end}){mark}")
+        if r_year == facts["previous_school_year"] and r_term == 2:
+            facts["previous_year_term2_id"] = r_id
+    facts["semester_lines"] = "\n".join(lines)
+    facts.setdefault("previous_year_term2_id", sem_id)
+    return facts
+
+def load_profile(db: Database, role: Role, user_id: int) -> dict[str, Any]:
+    today = date.today()
+    rows = db.run_readonly(role, user_id, _SEMESTERS_SQL).rows
+    profile: dict[str, Any] = {"today": today.isoformat(), **semester_facts(rows, today)}
+    year = profile["school_year"]
 
     if role == "admin":
         profile["who"] = "Ban giám hiệu (quản trị viên), được xem toàn bộ dữ liệu của trường."
     elif role == "student":
         rows = db.run_readonly(role, user_id, _STUDENT_SQL, (year,)).rows
         if rows:
-            sid, code, name, class_name = rows[0]
+            sid, code, name, class_name, class_id = rows[0]
             profile.update(student_id=sid, code=code, name=name, class_name=class_name)
+            in_class = "chưa xếp lớp"
+            if class_name:
+                in_class = f"lớp {class_name} (classes.id = {class_id})"
             profile["who"] = (
-                f"Học sinh {name} (mã {code}, students.id = {sid}), "
-                f"lớp {class_name or 'chưa xếp lớp'} năm học {year}. "
-                "Chỉ được xem dữ liệu của chính mình."
+                f"Học sinh {name} (mã {code}, students.id = {sid}), {in_class} năm học {year}. "
+                f"Chỉ được xem dữ liệu của chính mình: lọc st.id = {sid} hoặc student_id = {sid}."
             )
     elif role == "teacher":
         rows = db.run_readonly(role, user_id, _TEACHER_SQL).rows
         if rows:
             tid, code, name = rows[0]
             homeroom = [
-                r[0] for r in db.run_readonly(role, user_id, _HOMEROOM_SQL, (tid, year)).rows
+                f"{name} (classes.id = {cid})"
+                for name, cid in db.run_readonly(role, user_id, _HOMEROOM_SQL, (tid, year)).rows
             ]
             teaching = db.run_readonly(role, user_id, _TEACHING_SQL, (tid, year)).rows
             profile.update(
@@ -88,7 +124,7 @@ def load_profile(db: Database, role: Role, user_id: int) -> dict[str, Any]:
                 code=code,
                 name=name,
                 homeroom=homeroom,
-                teaching=[f"{c} ({s})" for c, s in teaching],
+                teaching=[f"{c} - {s} (classes.id = {cid})" for c, s, cid in teaching],
             )
             profile["who"] = (
                 f"Giáo viên {name} (mã {code}, teachers.id = {tid}). "
