@@ -8,7 +8,7 @@ Kiến trúc của agent truy vấn database bằng ngôn ngữ tự nhiên: cá
 flowchart LR
     client[Client<br/>Notebook / HTTP] -->|JWT| api[FastAPI]
     api --> graph[LangGraph agent]
-    graph -->|prompt| llm[Google Gemini]
+    graph -->|prompt| llm[LLM<br/>Ollama tự host / Gemini]
     graph -->|tool call| tools[SQL tools<br/>+ validator]
     tools -->|login theo role<br/>SELECT + RLS| school[(PostgreSQL<br/>school)]
     graph <-->|checkpoint| memory[(PostgreSQL<br/>agent_memory)]
@@ -20,7 +20,7 @@ flowchart LR
 | --- | --- |
 | FastAPI | Xác thực, quản lý session, nhận câu hỏi và trả kết quả |
 | LangGraph agent | Điều phối các bước: nạp ngữ cảnh, kiểm tra quyền, gọi LLM và tool, trả lời |
-| Google Gemini | Hiểu câu hỏi, chọn tool, sinh SQL, diễn đạt câu trả lời |
+| LLM | Hiểu câu hỏi, chọn tool, sinh SQL, diễn đạt câu trả lời. Mặc định Ollama tự host (`qwen2.5:3b`); đổi nhà cung cấp hoặc model bằng biến môi trường `LLM_PROVIDER`, `OLLAMA_MODEL`, `GEMINI_MODEL` mà không sửa code |
 | SQL tools | Cho LLM xem schema và chạy truy vấn; mọi SQL đi qua validator |
 | `school` database | Dữ liệu trường học; agent chỉ có quyền đọc |
 | `agent_memory` database | Lịch sử hội thoại theo session; tách riêng để agent vẫn chỉ đọc trên `school` |
@@ -33,7 +33,7 @@ sequenceDiagram
     actor U as Người dùng
     participant A as FastAPI
     participant G as Agent
-    participant L as Gemini
+    participant L as LLM
     participant T as run_sql_query
     participant D as school DB
 
@@ -70,11 +70,11 @@ load_context -> guard --(vi phạm)--> refuse
 
 | Node | Nhiệm vụ |
 | --- | --- |
-| `load_context` | Nạp `user_id`, `role` (từ JWT), lịch sử hội thoại của session |
+| `load_context` | Lấy `user_id`, `role` từ cấu hình của lượt chạy (do API điền từ JWT); nạp hồ sơ người hỏi (tên, mã, lớp; lớp chủ nhiệm và lớp đang dạy với giáo viên) và học kỳ hiện tại, bằng chính login của role |
 | `guard` | Phân loại câu hỏi: truy vấn, hỏi tiếp, trò chuyện, mơ hồ, vi phạm. Từ chối sớm yêu cầu ghi dữ liệu hoặc vượt quyền |
-| `agent` | LLM chọn tool, sinh SQL, đọc kết quả; hỏi lại khi câu hỏi mơ hồ |
+| `agent` | LLM nhận system prompt (mục 3.4) cùng lịch sử, chọn tool, sinh SQL, đọc kết quả và viết câu trả lời; hỏi lại khi câu hỏi mơ hồ |
 | `tools` | Thực thi tool, trả kết quả hoặc lỗi có mã |
-| `respond` | Diễn đạt câu trả lời bằng tiếng Việt, nêu rõ phạm vi dữ liệu |
+| `respond` | Không gọi LLM: đóng gói câu trả lời cuối của `agent` cùng SQL đã chạy và số dòng |
 | `refuse` | Trả lỗi theo định dạng thống nhất (mục 4.5) |
 
 ### 3.2 State
@@ -84,9 +84,12 @@ load_context -> guard --(vi phạm)--> refuse
 | `messages` | Lịch sử hội thoại |
 | `user_id`, `role`, `session_id` | Danh tính, chỉ lấy từ JWT và session đã xác thực |
 | `intent` | Kết quả phân loại của `guard` |
-| `last_sql` | Câu SQL gần nhất, dùng cho câu hỏi tiếp theo |
+| `profile` | Hồ sơ người hỏi và học kỳ hiện tại, do `load_context` nạp |
+| `last_sql`, `last_row_count` | Câu SQL gần nhất (ghi lại cả khi bị từ chối) và số dòng; dùng cho câu hỏi tiếp theo và log |
 | `retry_count` | Số lần đã sửa SQL lỗi |
+| `nudge_count` | Số lần đã nhắc model truy vấn thay vì trả lời bằng lời (tối đa 2 mỗi câu hỏi) |
 | `error` | Mã lỗi nếu có |
+| `result` | Kết quả trả cho người gọi: `ok` kèm câu trả lời, hoặc `denied`/`error` kèm mã lỗi |
 
 ### 3.3 Tools
 
@@ -97,8 +100,25 @@ load_context -> guard --(vi phạm)--> refuse
 | `run_sql_query` | Validate rồi chạy SQL bằng login của role; trả tối đa 100 dòng |
 
 - Validator nằm **bên trong** `run_sql_query`, nên không có đường nào để agent chạy SQL mà bỏ qua kiểm tra.
-- SQL sai cú pháp hoặc sai tên cột: trả lỗi cho LLM tự sửa, **tối đa 3 lần**.
+- SQL sai cú pháp hoặc sai tên cột: trả lỗi cho LLM tự sửa, **tối đa 3 lần**. Lỗi cột không tồn tại kèm luôn danh sách cột thật của các bảng trong câu SQL, vì model nhỏ hay đoán lại đúng cột sai đó (vd `students.grade`).
 - Lỗi quyền: dừng ngay, không thử lại.
+- Tool đọc `user_id`, `role` từ cấu hình của lượt chạy, không phải từ tham số LLM điền; LLM chỉ điền `sql` hoặc tên bảng.
+
+### 3.4 System prompt
+
+| Phần | Nội dung |
+| --- | --- |
+| Người hỏi | Hồ sơ từ `load_context` và phạm vi được xem, kèm id cụ thể (`students.id`, `classes.id` của lớp học/chủ nhiệm/đang dạy) |
+| Thời gian | Hôm nay, năm học hiện tại và năm trước, **danh sách học kỳ kèm `semesters.id`** và đánh dấu học kỳ hiện tại; mặc định khi câu hỏi không nói rõ |
+| Cách nối bảng | Đường nối giữa các bảng hay dùng; cột nào chỉ có ở bảng nào |
+| Schema | Mỗi bảng role được xem một dòng: tên cột, kèm **giá trị hợp lệ** của cột liệt kê (lấy từ `CHECK`). Sinh tự động bằng login của role nên cột bị ẩn không xuất hiện; lưu đệm theo role |
+| Quy tắc nghiệp vụ | Công thức Thông tư 22, công nợ, chuyên cần, mã môn, mã tổ bộ môn, nghĩa tiếng Việt của các mã |
+| Quy tắc SQL và ví dụ | Chỉ `SELECT`, liệt kê cột, `LIMIT`, bắt buộc lọc học kỳ/năm học khi câu hỏi nhắc tới; năm ví dụ thuộc các dạng khác nhau (đếm, liệt kê điểm, thống kê chuyên cần, điểm trung bình, công nợ) |
+| Câu hỏi trước | `last_sql`, để sửa tiếp khi người dùng hỏi tiếp |
+
+Quy tắc "luôn gọi `run_sql_query` trước khi trả lời" đứng đầu và được nhắc lại ở cuối prompt. Model nhỏ vẫn đôi khi trả lời bằng lời mà không truy vấn, hoặc gặp lỗi SQL thì giải thích thay vì sửa; khi đó node `agent` gửi thêm **một lời nhắc** rồi hỏi lại (lời nhắc và câu trả lời bị bỏ không lưu vào lịch sử). Nếu model vẫn trả lời bằng lời, câu trả lời đó được chấp nhận để không lặp vô hạn.
+
+Đưa sẵn schema vào prompt giúp model nhỏ không phải gọi nhiều tool mới biết tên cột, và không đoán sai giá trị (thử nghiệm: thiếu danh sách giá trị, model viết `status = 'Đang học'` thay vì `'studying'`). Hai tool `list_tables`, `get_table_schema` vẫn có để xem mô tả chi tiết khi cần.
 
 ## 4. Phân quyền và bảo mật
 
@@ -191,16 +211,18 @@ db/
   seed.py               # dữ liệu mẫu
 app/
   main.py               # FastAPI
-  auth.py  sessions.py  config.py  db.py  errors.py  logging.py
+  cli.py                # hỏi agent từ terminal (phát triển)
+  auth.py  sessions.py  config.py  db.py  errors.py  llm.py  logging.py
   agent/
-    graph.py  state.py  tools.py  prompts.py
+    graph.py  state.py  context.py  tools.py  prompts.py
     guard.py  validator.py  policy.py
 scripts/
   run_eval.py
 notebooks/
   demo.ipynb
 tests/
-  test_rls.py  test_validator.py  test_guard.py  test_memory.py  test_api.py
+  test_rls.py  test_graph.py  test_agent.py
+  test_validator.py  test_guard.py  test_memory.py  test_api.py
   eval_questions.yaml
 docs/
   overview.md  database-design.md  system-design.md

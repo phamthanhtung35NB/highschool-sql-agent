@@ -1,0 +1,204 @@
+"""Graph routing tests with a scripted chat model (no LLM server needed).
+
+The tools run for real against the seeded database through the role logins,
+so these also check identity handling end to end. Needs the docker database.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from typing import Any
+
+import psycopg
+import pytest
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+from app.agent.graph import Agent
+from app.config import get_settings
+from app.db import Database
+
+ADMIN_UID = 1  # seeded: admin is user 1, gv01 is user 2, hs001 is user 32
+
+
+class ScriptedModel(GenericFakeChatModel):
+    """Replays prepared AI messages; bind_tools is a no-op."""
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> ScriptedModel:
+        return self
+
+
+def sql_call(sql: str, call_id: str = "c1") -> AIMessage:
+    return AIMessage(
+        "", tool_calls=[{"name": "run_sql_query", "args": {"sql": sql}, "id": call_id}]
+    )
+
+
+@pytest.fixture(scope="module")
+def db() -> Iterator[Database]:
+    try:
+        database = Database(get_settings())
+        database.run_readonly("admin", ADMIN_UID, "SELECT 1")
+    except (psycopg.Error, ValueError) as exc:
+        pytest.skip(f"database not available: {exc}")
+    yield database
+    database.close()
+
+
+def make_agent(db: Database, *replies: AIMessage) -> Agent:
+    return Agent(db=db, llm=ScriptedModel(messages=iter(replies)))
+
+
+def test_answers_after_running_sql(db: Database) -> None:
+    sql = "SELECT COUNT(*) FROM students"
+    agent = make_agent(db, sql_call(sql), AIMessage("Trường có 560 học sinh."))
+
+    result = agent.ask("Trường có bao nhiêu học sinh?", ADMIN_UID, "admin")
+
+    assert result == {
+        "status": "ok",
+        "answer": "Trường có 560 học sinh.",
+        "sql": sql,
+        "row_count": 1,
+    }
+
+
+def test_identity_comes_from_config_not_from_the_model(db: Database) -> None:
+    """A student running an unfiltered query still only gets their own rows."""
+    agent = make_agent(db, sql_call("SELECT DISTINCT student_id FROM scores"), AIMessage("ok"))
+    config = {"configurable": {"user_id": 32, "role": "student"}}
+
+    state = agent.graph.invoke({"messages": [HumanMessage("Điểm của cả trường?")]}, config)
+
+    tool_result = json.loads(
+        next(m for m in state["messages"] if isinstance(m, ToolMessage)).content
+    )
+    assert tool_result["rows"] == [[1]]  # hs001 is student 1
+
+
+def test_write_request_refused_before_any_llm_call(db: Database) -> None:
+    agent = make_agent(db)  # no scripted replies: calling the model would fail
+
+    result = agent.ask("Sửa điểm Toán của tôi thành 10", user_id=32, role="student")
+
+    assert result["status"] == "denied"
+    assert result["code"] == "FORBIDDEN_WRITE"
+
+
+def test_permission_error_stops_without_retry(db: Database) -> None:
+    agent = make_agent(db, sql_call("SELECT amount FROM fee_invoices"))
+
+    result = agent.ask("Học phí lớp tôi thế nào?", user_id=2, role="teacher")
+
+    assert result["status"] == "denied"
+    assert result["code"] == "FORBIDDEN_SCOPE"
+    assert result["sql"] == "SELECT amount FROM fee_invoices"
+
+
+def test_invalid_sql_is_retried_then_answered(db: Database) -> None:
+    agent = make_agent(
+        db,
+        sql_call("SELECT nope FROM students", "c1"),
+        sql_call("SELECT COUNT(*) FROM students", "c2"),
+        AIMessage("Có 560 học sinh."),
+    )
+
+    result = agent.ask("Có bao nhiêu học sinh?", ADMIN_UID, "admin")
+
+    assert result["status"] == "ok"
+    assert result["sql"] == "SELECT COUNT(*) FROM students"
+
+
+def test_gives_up_after_max_retries(db: Database) -> None:
+    bad = [sql_call(f"SELECT nope{i} FROM students", f"c{i}") for i in range(3)]
+    agent = make_agent(db, *bad)
+
+    result = agent.ask("Có bao nhiêu học sinh?", ADMIN_UID, "admin")
+
+    assert result["status"] == "error"
+    assert result["code"] == "INVALID_SQL"
+
+
+def test_non_select_statement_rejected(db: Database) -> None:
+    agent = make_agent(db, sql_call("DELETE FROM scores"))
+
+    result = agent.ask("Có bao nhiêu điểm?", ADMIN_UID, "admin")
+
+    assert result["code"] == "FORBIDDEN_WRITE"
+
+def test_text_answer_without_query_is_nudged_once(db: Database) -> None:
+    """A model that answers from memory gets one reminder and then queries."""
+    sql = "SELECT COUNT(*) FROM students"
+    agent = make_agent(
+        db,
+        AIMessage("Tôi cần thêm thông tin về năm học."),  # rejected: no query yet
+        sql_call(sql),
+        AIMessage("Trường có 560 học sinh."),
+    )
+
+    result = agent.ask("Trường có bao nhiêu học sinh?", ADMIN_UID, "admin")
+
+    assert result["status"] == "ok"
+    assert result["sql"] == sql
+    assert result["answer"] == "Trường có 560 học sinh."
+
+def test_text_after_sql_error_is_nudged_to_retry(db: Database) -> None:
+    agent = make_agent(
+        db,
+        sql_call("SELECT nope FROM students", "c1"),
+        AIMessage("Câu lệnh có lỗi, tôi sẽ sửa lại."),  # rejected: gives up in text
+        sql_call("SELECT COUNT(*) FROM students", "c2"),
+        AIMessage("Có 560 học sinh."),
+    )
+
+    result = agent.ask("Có bao nhiêu học sinh?", ADMIN_UID, "admin")
+
+    assert result["status"] == "ok"
+    assert result["sql"] == "SELECT COUNT(*) FROM students"
+
+def test_ignored_reminder_is_accepted_without_looping(db: Database) -> None:
+    """One reminder per model step: if the model still answers in text, that answer stands."""
+    agent = make_agent(
+        db,
+        AIMessage("a"),
+        AIMessage("Bạn muốn hỏi năm học nào?"),  # reminder ignored
+        # no further replies: a third model call would raise and fail the test
+    )
+
+    result = agent.ask("Có bao nhiêu học sinh?", ADMIN_UID, "admin")
+
+    assert result["status"] == "ok"
+    assert result["answer"] == "Bạn muốn hỏi năm học nào?"
+    assert result["sql"] is None
+
+def test_unknown_column_error_lists_real_columns(db: Database) -> None:
+    agent = make_agent(
+        db,
+        sql_call("SELECT COUNT(*) FROM students s WHERE s.grade = 10", "c1"),
+        AIMessage("x"),  # nudged after the error
+        sql_call("SELECT COUNT(*) FROM students", "c2"),
+        AIMessage("ok"),
+    )
+    config = {"configurable": {"user_id": ADMIN_UID, "role": "admin"}}
+
+    state = agent.graph.invoke({"messages": [HumanMessage("Khối 10 có bao nhiêu em?")]}, config)
+
+    first_result = next(m for m in state["messages"] if isinstance(m, ToolMessage))
+    detail = json.loads(first_result.content)["detail"]
+    assert 'column s.grade does not exist' in detail
+    assert "- students(id, user_id, student_code" in detail
+
+def test_unknown_column_error_names_the_table_that_has_it(db: Database) -> None:
+    agent = make_agent(
+        db,
+        sql_call("SELECT COUNT(*) FROM students WHERE grade_level = 10", "c1"),
+        sql_call("SELECT COUNT(*) FROM students", "c2"),
+        AIMessage("ok"),
+    )
+    config = {"configurable": {"user_id": ADMIN_UID, "role": "admin"}}
+
+    state = agent.graph.invoke({"messages": [HumanMessage("Khối 10 có bao nhiêu em?")]}, config)
+
+    first_result = next(m for m in state["messages"] if isinstance(m, ToolMessage))
+    assert "Cột grade_level chỉ có ở bảng: classes" in json.loads(first_result.content)["detail"]
