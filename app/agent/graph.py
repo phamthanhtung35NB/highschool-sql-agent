@@ -31,6 +31,9 @@ from app.security.guard import check_request
 # Reminders per question when the model answers in text instead of querying.
 MAX_NUDGES = 2
 
+# Name of the AI message written by `refuse`.
+REFUSAL = "refusal"
+
 # Rows of the last query result returned to the caller for display.
 PREVIEW_ROWS = 20
 
@@ -79,7 +82,7 @@ class Agent:
     def agent(self, state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         schema = self.catalog.overview(state["role"], state["user_id"])
         system = SystemMessage(build_system_prompt(state["profile"], schema, state.get("last_sql")))
-        history = [system, *state["messages"]]
+        history = [system, *prompt_history(state["messages"], self.settings.history_turns)]
         reply = self.llm.invoke(history, config)
         nudge = self._nudge_for(state, reply)
         if nudge is None:
@@ -174,7 +177,8 @@ class Agent:
     def refuse(self, state: AgentState) -> dict[str, Any]:
         error = state["error"] or AgentError(ErrorCode.INVALID_SQL).to_dict()
         return {
-            "messages": [AIMessage(error["message"])],
+            # Named so later prompts can leave the refused exchange out.
+            "messages": [AIMessage(error["message"], name=REFUSAL)],
             "result": {**error, "sql": state.get("last_sql")},
         }
 
@@ -220,6 +224,26 @@ class Agent:
         state = self.graph.invoke({"messages": [HumanMessage(question)]}, config)
         return state["result"]
 
+
+def prompt_history(messages: list[Any], max_turns: int) -> list[Any]:
+    """The conversation as the model sees it: the last `max_turns` turns, refusals left out.
+
+    A turn starts at a user message, so a tool call is never cut off from its result.
+    Refused turns are dropped: a small model otherwise mixes the refused request
+    (e.g. another student's code) into the next answer.
+    """
+    turns: list[list[Any]] = []
+    for message in messages:
+        if isinstance(message, HumanMessage) or not turns:
+            turns.append([])
+        turns[-1].append(message)
+    kept = [
+        turn
+        for turn in turns[:-1]
+        if not any(isinstance(m, AIMessage) and m.name == REFUSAL for m in turn)
+    ]
+    kept = kept[-(max_turns - 1) :] if max_turns > 1 else []
+    return [m for turn in [*kept, turns[-1]] for m in turn] if turns else []
 
 def _messages_since_last_question(state: AgentState) -> list[Any]:
     messages = state["messages"]
