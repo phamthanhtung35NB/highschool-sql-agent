@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     google_api_key: SecretStr | None = None
     gemini_model: str | None = None
 
+    # API: signed login tokens. JWT_SECRET must be a long random string.
+    jwt_secret: SecretStr | None = None
+    jwt_expire_minutes: int = 480
+    cors_origins: str = ""  # comma-separated; empty when the UI is served from the same origin
+
     # Agent limits.
     max_rows: int = 100
     max_sql_retries: int = 3
