@@ -9,6 +9,9 @@ refuse -> END ; respond -> END
 from __future__ import annotations
 
 import json
+import logging
+import time
+import uuid
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -26,7 +29,10 @@ from app.config import Settings, get_settings
 from app.db import Database
 from app.errors import AgentError, ErrorCode
 from app.llm import build_chat_model
+from app.observability import log_request
 from app.security.guard import check_request
+
+log = logging.getLogger("app.agent")
 
 # Reminders per question when the model answers in text instead of querying.
 MAX_NUDGES = 2
@@ -136,6 +142,8 @@ class Agent:
                 update["last_sql"] = call["args"].get("sql")
                 update["last_row_count"] = None
                 update["last_preview"] = None
+            started = time.perf_counter()
+            error_code = None
             try:
                 if tool is None:
                     raise AgentError(ErrorCode.INVALID_SQL, detail=f"unknown tool {call['name']}")
@@ -157,12 +165,22 @@ class Agent:
                 content = json.dumps(
                     {"error": str(err.code), "detail": err.detail}, ensure_ascii=False
                 )
+                error_code = str(err.code)
                 if err.code == ErrorCode.INVALID_SQL:
                     retries += 1
                     if retries >= self.settings.max_sql_retries:
                         update["error"] = err.to_dict()
                 else:
                     update["error"] = err.to_dict()  # permission or timeout: stop, no retry
+            log.debug(
+                "tool_call",
+                extra={"fields": {
+                    "tool": call["name"],
+                    "args": call["args"],
+                    "error_code": error_code,
+                    "ms": round((time.perf_counter() - started) * 1000),
+                }},
+            )
             update["messages"].append(
                 ToolMessage(content, tool_call_id=call["id"], name=call["name"])
             )
@@ -223,13 +241,60 @@ class Agent:
 
     # -- entry point --------------------------------------------------------------
 
-    def ask(self, question: str, user_id: int, role: str, thread_id: str = "default") -> dict:
+    def ask(
+        self,
+        question: str,
+        user_id: int,
+        role: str,
+        thread_id: str = "default",
+        request_id: str | None = None,
+    ) -> dict:
+        """Answer one question and write one summary log line for it."""
+        request_id = request_id or uuid.uuid4().hex
         config: RunnableConfig = {
             "configurable": {"user_id": user_id, "role": role, "thread_id": thread_id},
             "recursion_limit": 25,
+            # LangSmith: one named trace per question, filterable by role and session.
+            "run_name": "school-agent",
+            "tags": [f"role:{role}"],
+            "metadata": {
+                "request_id": request_id,
+                "session_id": thread_id,
+                "user_id": user_id,
+                "role": role,
+            },
         }
-        state = self.graph.invoke({"messages": [HumanMessage(question)]}, config)
-        return state["result"]
+        summary: dict[str, Any] = {
+            "request_id": request_id,
+            "session_id": thread_id,
+            "user_id": user_id,
+            "role": role,
+            "question": question[:500],
+        }
+        started = time.perf_counter()
+        try:
+            state = self.graph.invoke({"messages": [HumanMessage(question)]}, config)
+        except Exception:
+            summary.update(status="error", error_code="INTERNAL")
+            summary["latency_ms"] = round((time.perf_counter() - started) * 1000)
+            log.exception("agent failed", extra={"fields": summary})
+            log_request(summary)
+            raise
+        result = state["result"]
+        preview = state.get("last_preview") or {}
+        summary.update(
+            intent=state.get("intent"),
+            status=result.get("status"),
+            error_code=result.get("code"),
+            sql=state.get("last_sql"),
+            row_count=state.get("last_row_count"),
+            truncated=preview.get("truncated"),
+            retries=state.get("retry_count", 0),
+            nudges=state.get("nudge_count", 0),
+            latency_ms=round((time.perf_counter() - started) * 1000),
+        )
+        log_request(summary)
+        return result
 
 
 def prompt_history(messages: list[Any], max_turns: int) -> list[Any]:
