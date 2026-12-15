@@ -10,6 +10,7 @@ dependencies = [
     "langgraph>=1.3.3",
     "psycopg[binary,pool]>=3.3.10",
     "pydantic-settings>=2.16.4",
+    "sqlglot>=30.40.0",
 ]
 
 [project.optional-dependencies]
