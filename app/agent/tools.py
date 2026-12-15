@@ -71,6 +71,7 @@ class SchemaCatalog:
         self.db = db
         self._tables: dict[Role, dict[str, str]] = {}
         self._overview: dict[Role, str] = {}
+        self._lines: dict[Role, dict[str, str]] = {}
 
     def tables(self, role: Role, user_id: int) -> dict[str, str]:
         if role not in self._tables:
@@ -135,6 +136,11 @@ class SchemaCatalog:
             parts.append(f"Không có quyền xem hoặc không tồn tại: {', '.join(unknown)}")
         return "\n\n".join(parts)
 
+    def table_lines(self, role: Role, user_id: int) -> dict[str, str]:
+        """Overview line per visible table, keyed by table name."""
+        self.overview(role, user_id)
+        return self._lines[role]
+
     def overview(self, role: Role, user_id: int) -> str:
         """One line per visible table: columns, with allowed values for enum columns."""
         if role not in self._overview:
@@ -149,9 +155,27 @@ class SchemaCatalog:
                     allowed = enums.get(column)
                     cols.append(f"{column}[{'|'.join(allowed)}]" if allowed else column)
                 lines.append(f"- {name}({', '.join(cols)})")
+            self._lines[role] = {name: line for name, line in zip(names, lines, strict=True)}
             self._overview[role] = "\n".join(lines)
         return self._overview[role]
 
+
+_TABLE_REF = re.compile(r"\b(?:from|join)\s+([a-z_][a-z0-9_]*)", re.IGNORECASE)
+
+def with_column_hint(exc: AgentError, sql: str, table_lines: dict[str, str]) -> AgentError:
+    """Add the real columns of the referenced tables to an unknown-column error.
+
+    Small models keep guessing the same missing column (e.g. students.grade); showing
+    the actual columns next to the error lets them correct it on the next attempt.
+    """
+    if exc.code != ErrorCode.INVALID_SQL or "does not exist" not in (exc.detail or ""):
+        return exc
+    tables = dict.fromkeys(name.lower() for name in _TABLE_REF.findall(sql))
+    lines = [table_lines[name] for name in tables if name in table_lines]
+    if not lines:
+        return exc
+    hint = "\n".join(["Các cột thật sự có của các bảng trong câu SQL:", *lines])
+    return AgentError(exc.code, exc.message, f"{exc.detail}\n{hint}")
 
 def check_read_only(sql: str) -> str:
     """Minimal pre-check before the full validator: a single SELECT or WITH statement."""
@@ -185,7 +209,10 @@ def make_tools(db: Database, catalog: SchemaCatalog) -> list[BaseTool]:
     def run_sql_query(sql: str, config: RunnableConfig) -> str:
         """Chạy một câu SELECT (PostgreSQL) và trả kết quả dạng JSON (tối đa 100 dòng)."""
         role, user_id = identity(config)
-        result = db.run_readonly(role, user_id, check_read_only(sql))
+        try:
+            result = db.run_readonly(role, user_id, check_read_only(sql))
+        except AgentError as exc:
+            raise with_column_hint(exc, sql, catalog.table_lines(role, user_id)) from exc
         payload: dict[str, Any] = result.to_dict()
         return json.dumps(payload, ensure_ascii=False, default=str)
 

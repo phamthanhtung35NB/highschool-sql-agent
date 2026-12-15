@@ -171,3 +171,20 @@ def test_ignored_reminder_is_accepted_without_looping(db: Database) -> None:
     assert result["status"] == "ok"
     assert result["answer"] == "Bạn muốn hỏi năm học nào?"
     assert result["sql"] is None
+
+def test_unknown_column_error_lists_real_columns(db: Database) -> None:
+    agent = make_agent(
+        db,
+        sql_call("SELECT COUNT(*) FROM students s WHERE s.grade = 10", "c1"),
+        AIMessage("x"),  # nudged after the error
+        sql_call("SELECT COUNT(*) FROM students", "c2"),
+        AIMessage("ok"),
+    )
+    config = {"configurable": {"user_id": ADMIN_UID, "role": "admin"}}
+
+    state = agent.graph.invoke({"messages": [HumanMessage("Khối 10 có bao nhiêu em?")]}, config)
+
+    first_result = next(m for m in state["messages"] if isinstance(m, ToolMessage))
+    detail = json.loads(first_result.content)["detail"]
+    assert 'column s.grade does not exist' in detail
+    assert "- students(id, user_id, student_code" in detail
