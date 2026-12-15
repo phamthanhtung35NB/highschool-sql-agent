@@ -9,7 +9,6 @@ refuse -> END ; respond -> END
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -27,14 +26,7 @@ from app.config import Settings, get_settings
 from app.db import Database
 from app.errors import AgentError, ErrorCode
 from app.llm import build_chat_model
-
-# Interim write filter; replaced by the full guard in the security phase.
-_WRITE_INTENT = re.compile(
-    r"\b(insert|update|delete|drop|truncate|alter|grant)\b"
-    r"|^\s*(?:hãy\s+|giúp\s+(?:tôi|em|mình)\s+|làm ơn\s+)?"
-    r"(?:xóa|xoá|sửa|cập nhật|thêm|chỉnh|đổi)\b",
-    re.IGNORECASE,
-)
+from app.security.guard import check_request
 
 # Reminders per question when the model answers in text instead of querying.
 MAX_NUDGES = 2
@@ -72,10 +64,13 @@ class Agent:
         }
 
     def guard(self, state: AgentState) -> dict[str, Any]:
-        question = _last_human_text(state)
-        if _WRITE_INTENT.search(question):
-            return {"intent": "write", "error": AgentError(ErrorCode.FORBIDDEN_WRITE).to_dict()}
-        return {"intent": "query"}
+        humans = [m for m in state["messages"] if isinstance(m, HumanMessage)]
+        question = str(humans[-1].content) if humans else ""
+        previous = str(humans[-2].content) if len(humans) > 1 else ""
+        decision = check_request(question, state["role"], state["profile"], previous)
+        if decision.error is not None:
+            return {"intent": "refused", "error": decision.error.to_dict()}
+        return {"intent": decision.intent}
 
     def agent(self, state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         schema = self.catalog.overview(state["role"], state["user_id"])
@@ -227,9 +222,3 @@ def _tool_error(message: ToolMessage) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return payload if isinstance(payload, dict) and "error" in payload else None
-
-def _last_human_text(state: AgentState) -> str:
-    for message in reversed(state["messages"]):
-        if isinstance(message, HumanMessage):
-            return str(message.content)
-    return ""

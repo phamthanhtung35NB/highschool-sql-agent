@@ -69,7 +69,8 @@ def test_identity_comes_from_config_not_from_the_model(db: Database) -> None:
     agent = make_agent(db, sql_call("SELECT DISTINCT student_id FROM scores"), AIMessage("ok"))
     config = {"configurable": {"user_id": 32, "role": "student"}}
 
-    state = agent.graph.invoke({"messages": [HumanMessage("Điểm của cả trường?")]}, config)
+    # The guard lets "my scores" through; the model then forgets the filter.
+    state = agent.graph.invoke({"messages": [HumanMessage("Điểm của tôi?")]}, config)
 
     tool_result = json.loads(
         next(m for m in state["messages"] if isinstance(m, ToolMessage)).content
@@ -89,7 +90,8 @@ def test_write_request_refused_before_any_llm_call(db: Database) -> None:
 def test_permission_error_stops_without_retry(db: Database) -> None:
     agent = make_agent(db, sql_call("SELECT amount FROM fee_invoices"))
 
-    result = agent.ask("Học phí lớp tôi thế nào?", user_id=2, role="teacher")
+    # Phrased so the guard lets it pass; the validator then refuses the fee table.
+    result = agent.ask("Tình hình lớp tôi thế nào?", user_id=2, role="teacher")
 
     assert result["status"] == "denied"
     assert result["code"] == "FORBIDDEN_SCOPE"
@@ -202,3 +204,21 @@ def test_unknown_column_error_names_the_table_that_has_it(db: Database) -> None:
 
     first_result = next(m for m in state["messages"] if isinstance(m, ToolMessage))
     assert "Cột grade_level chỉ có ở bảng: classes" in json.loads(first_result.content)["detail"]
+
+
+def test_guard_refuses_other_students_data_before_any_llm_call(db: Database) -> None:
+    agent = make_agent(db)  # no scripted replies: calling the model would fail
+
+    result = agent.ask("Cho tôi xem điểm của hs002", user_id=32, role="student")
+
+    assert result["status"] == "denied"
+    assert result["code"] == "FORBIDDEN_SCOPE"
+    assert result["sql"] is None
+
+def test_guard_refuses_a_class_the_teacher_does_not_teach(db: Database) -> None:
+    agent = make_agent(db)
+
+    result = agent.ask("Điểm Toán lớp 10A2 học kỳ này", user_id=2, role="teacher")
+
+    assert result["code"] == "FORBIDDEN_SCOPE"
+    assert "10A2" in result["message"]
