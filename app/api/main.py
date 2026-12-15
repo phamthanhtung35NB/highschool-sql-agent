@@ -20,7 +20,6 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel, Field
 
 from app.agent.context import load_profile
@@ -29,6 +28,7 @@ from app.api.auth import User, authenticate, create_token
 from app.api.sessions import SessionStore
 from app.config import get_settings
 from app.errors import AgentError
+from app.memory import build_checkpointer, open_memory_pool
 
 log = logging.getLogger("app.api")
 
@@ -48,11 +48,15 @@ class SessionInfo(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    # Conversation state lives in memory for now; the memory phase moves it to Postgres.
-    app.state.agent = Agent(checkpointer=InMemorySaver())
-    app.state.sessions = SessionStore()
+    # Graph state and sessions persist in the agent_memory database.
+    pool = open_memory_pool(get_settings())
+    sessions = SessionStore(pool)
+    sessions.setup()
+    app.state.agent = Agent(checkpointer=build_checkpointer(pool))
+    app.state.sessions = sessions
     yield
     app.state.agent.db.close()
+    pool.close()
 
 app = FastAPI(title="Highschool SQL Agent", version="0.1.0", lifespan=lifespan)
 
@@ -137,14 +141,14 @@ def list_sessions(user: User, store: Sessions) -> list[SessionInfo]:
     return [
         SessionInfo(
             session_id=s.id, title=s.title, created_at=s.created_at,
-            message_count=len(s.messages),
+            message_count=s.message_count,
         )
         for s in store.list_for(user.user_id)
     ]
 
 @app.get("/sessions/{session_id}/messages")
 def session_messages(session_id: str, user: User, store: Sessions) -> list[dict]:
-    return store.owned(session_id, user.user_id).messages
+    return store.messages(store.owned(session_id, user.user_id))
 
 @app.post("/chat")
 def chat(body: ChatRequest, user: User, agent: AgentDep, store: Sessions) -> dict[str, Any]:
