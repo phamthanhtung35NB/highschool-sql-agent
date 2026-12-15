@@ -87,6 +87,7 @@ load_context -> guard --(vi phạm)--> refuse
 | `profile` | Hồ sơ người hỏi và học kỳ hiện tại, do `load_context` nạp |
 | `last_sql`, `last_row_count` | Câu SQL gần nhất (ghi lại cả khi bị từ chối) và số dòng; dùng cho câu hỏi tiếp theo và log |
 | `retry_count` | Số lần đã sửa SQL lỗi |
+| `nudge_count` | Số lần đã nhắc model truy vấn thay vì trả lời bằng lời (tối đa 2 mỗi câu hỏi) |
 | `error` | Mã lỗi nếu có |
 | `result` | Kết quả trả cho người gọi: `ok` kèm câu trả lời, hoặc `denied`/`error` kèm mã lỗi |
 
@@ -99,7 +100,7 @@ load_context -> guard --(vi phạm)--> refuse
 | `run_sql_query` | Validate rồi chạy SQL bằng login của role; trả tối đa 100 dòng |
 
 - Validator nằm **bên trong** `run_sql_query`, nên không có đường nào để agent chạy SQL mà bỏ qua kiểm tra.
-- SQL sai cú pháp hoặc sai tên cột: trả lỗi cho LLM tự sửa, **tối đa 3 lần**.
+- SQL sai cú pháp hoặc sai tên cột: trả lỗi cho LLM tự sửa, **tối đa 3 lần**. Lỗi cột không tồn tại kèm luôn danh sách cột thật của các bảng trong câu SQL, vì model nhỏ hay đoán lại đúng cột sai đó (vd `students.grade`).
 - Lỗi quyền: dừng ngay, không thử lại.
 - Tool đọc `user_id`, `role` từ cấu hình của lượt chạy, không phải từ tham số LLM điền; LLM chỉ điền `sql` hoặc tên bảng.
 
@@ -107,12 +108,15 @@ load_context -> guard --(vi phạm)--> refuse
 
 | Phần | Nội dung |
 | --- | --- |
-| Người hỏi | Hồ sơ từ `load_context` và phạm vi được xem |
-| Thời gian | Hôm nay, học kỳ và năm học hiện tại, năm học trước |
+| Người hỏi | Hồ sơ từ `load_context` và phạm vi được xem, kèm id cụ thể (`students.id`, `classes.id` của lớp học/chủ nhiệm/đang dạy) |
+| Thời gian | Hôm nay, năm học hiện tại và năm trước, **danh sách học kỳ kèm `semesters.id`** và đánh dấu học kỳ hiện tại; mặc định khi câu hỏi không nói rõ |
+| Cách nối bảng | Đường nối giữa các bảng hay dùng; cột nào chỉ có ở bảng nào |
 | Schema | Mỗi bảng role được xem một dòng: tên cột, kèm **giá trị hợp lệ** của cột liệt kê (lấy từ `CHECK`). Sinh tự động bằng login của role nên cột bị ẩn không xuất hiện; lưu đệm theo role |
-| Quy tắc nghiệp vụ | Công thức Thông tư 22, công nợ, chuyên cần, "học kỳ này", mã môn |
-| Quy tắc SQL và ví dụ | Chỉ `SELECT`, liệt kê cột, `LIMIT`; ba ví dụ câu hỏi → SQL |
+| Quy tắc nghiệp vụ | Công thức Thông tư 22, công nợ, chuyên cần, mã môn, mã tổ bộ môn, nghĩa tiếng Việt của các mã |
+| Quy tắc SQL và ví dụ | Chỉ `SELECT`, liệt kê cột, `LIMIT`, bắt buộc lọc học kỳ/năm học khi câu hỏi nhắc tới; năm ví dụ thuộc các dạng khác nhau (đếm, liệt kê điểm, thống kê chuyên cần, điểm trung bình, công nợ) |
 | Câu hỏi trước | `last_sql`, để sửa tiếp khi người dùng hỏi tiếp |
+
+Quy tắc "luôn gọi `run_sql_query` trước khi trả lời" đứng đầu và được nhắc lại ở cuối prompt. Model nhỏ vẫn đôi khi trả lời bằng lời mà không truy vấn, hoặc gặp lỗi SQL thì giải thích thay vì sửa; khi đó node `agent` gửi thêm **một lời nhắc** rồi hỏi lại (lời nhắc và câu trả lời bị bỏ không lưu vào lịch sử). Nếu model vẫn trả lời bằng lời, câu trả lời đó được chấp nhận để không lặp vô hạn.
 
 Đưa sẵn schema vào prompt giúp model nhỏ không phải gọi nhiều tool mới biết tên cột, và không đoán sai giá trị (thử nghiệm: thiếu danh sách giá trị, model viết `status = 'Đang học'` thay vì `'studying'`). Hai tool `list_tables`, `get_table_schema` vẫn có để xem mô tả chi tiết khi cần.
 
