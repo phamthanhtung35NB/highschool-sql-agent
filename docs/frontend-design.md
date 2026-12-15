@@ -1,0 +1,115 @@
+# Thiết kế frontend
+
+Giao diện web để hỏi đáp với agent theo từng vai trò. Frontend chỉ gọi API (xem [system-design.md §7](system-design.md#7-api)); mọi kiểm soát quyền vẫn nằm ở backend và database.
+
+## 1. Mục tiêu và phạm vi
+
+- Người dùng đăng nhập, hỏi bằng tiếng Việt, xem câu trả lời kèm SQL đã chạy và bảng kết quả.
+- Thấy rõ phân quyền: mỗi vai trò thấy phạm vi dữ liệu của mình; yêu cầu bị từ chối hiện mã lỗi.
+- Quản lý phiên hội thoại: tạo phiên mới, mở lại phiên cũ, hỏi tiếp trong cùng phiên.
+
+Ngoài phạm vi: thêm, sửa, xóa dữ liệu; biểu đồ; quản trị tài khoản; ứng dụng di động cài đặt (PWA).
+
+## 2. Công nghệ
+
+| Thành phần | Lựa chọn | Lý do |
+| --- | --- | --- |
+| Thư viện UI | React 19 | Phổ biến, hệ sinh thái lớn |
+| Công cụ build | Vite 8 | Khởi động nhanh, cấu hình ít; proxy API khi phát triển |
+| Điều hướng | React Router 7 | Hai màn hình chính, bảo vệ route theo trạng thái đăng nhập |
+| Ngôn ngữ | JavaScript (JSX) | Giao diện nhỏ; tránh thêm bước kiểm tra kiểu |
+| Giao diện | CSS thuần với biến CSS | Không thêm framework CSS; dễ đổi màu chủ đạo |
+| Kiểm tra mã | oxlint (mặc định của template Vite), chỉ bật luật bắt lỗi chạy thật (`no-undef`, `rules-of-hooks`...) | `vite build` không bắt biến chưa khai báo; `npm run build` chạy lint trước |
+| Phục vụ bản build | nginx trong Docker, chuyển tiếp `/api` tới backend | Cùng origin nên không cần CORS |
+
+Không thêm thư viện hiển thị: câu trả lời hiện dạng văn bản giữ xuống dòng, SQL được tô màu bằng một hàm tách token nhỏ (không chèn HTML).
+
+## 3. Màn hình
+
+### 3.1 Đăng nhập (`/dang-nhap`)
+
+- Form tên đăng nhập, mật khẩu.
+- Các thẻ tài khoản demo (Ban giám hiệu, Giáo viên, hai Học sinh), bấm là đăng nhập thật bằng tài khoản đó (mật khẩu demo của dữ liệu mẫu); vai trò vẫn đến từ JWT, giao diện không tự gửi vai trò. Nút "Đổi vai trò" ở màn hỏi đáp đưa về đây.
+
+### 3.2 Hỏi đáp (`/`)
+
+```text
+┌──────────────┬───────────────────────────────────────────────────┐
+│ + Phiên mới  │  Tên người dùng · Vai trò · Lớp            [Thoát] │
+│              │  Phạm vi dữ liệu được xem                          │
+│ Danh sách    ├───────────────────────────────────────────────────┤
+│ phiên        │  Câu hỏi                                           │
+│              │  Câu trả lời                                       │
+│              │    ▸ SQL đã chạy (số dòng · thời gian)             │
+│              │    ▸ Bảng kết quả                                  │
+│              │  Thẻ từ chối: mã lỗi + thông báo                   │
+│              ├───────────────────────────────────────────────────┤
+│              │  [Gợi ý câu hỏi theo vai trò]                      │
+│              │  [ Nhập câu hỏi…                          ] [Gửi] │
+└──────────────┴───────────────────────────────────────────────────┘
+```
+
+| Thành phần | Nội dung |
+| --- | --- |
+| Thanh đầu | Tên, vai trò, lớp (học sinh) hoặc lớp chủ nhiệm / lớp đang dạy (giáo viên) |
+| Danh sách phiên | Tạo phiên mới; chọn phiên cũ để xem lại và hỏi tiếp |
+| Tin nhắn trả lời | Câu trả lời dạng Markdown; khối thu gọn "SQL đã chạy" có tô màu cú pháp; bảng kết quả (tối đa 20 dòng đầu); số dòng, thời gian xử lý |
+| Thẻ từ chối | Màu cam khi `status = denied`, đỏ khi `error`; hiện mã lỗi (`FORBIDDEN_WRITE`, `FORBIDDEN_SCOPE`...) và thông báo |
+| Gợi ý câu hỏi | Theo vai trò, gồm cả câu minh họa bị từ chối |
+| Trạng thái chờ | Đồng hồ đếm giây và nút hủy (mục 6) |
+
+## 4. Cấu trúc thư mục
+
+```text
+frontend/
+  index.html
+  package.json, package-lock.json
+  vite.config.js         # alias @ → src, proxy /api khi phát triển
+  .oxlintrc.json
+  Dockerfile             # build bằng Node, phục vụ bằng nginx
+  nginx.conf             # file tĩnh + chuyển tiếp /api
+  src/
+    main.jsx  App.jsx
+    config/api.js        # fetchJson: gắn token, xử lý 401, timeout, hủy
+    config/demo.js       # tài khoản demo, câu hỏi gợi ý theo vai trò
+    context/AuthContext.jsx
+    features/
+      auth/LoginPage.jsx         # thẻ chọn vai trò + form đăng nhập
+      chat/ChatPage.jsx          # danh sách phiên, tin nhắn, gợi ý, ô nhập, trạng thái chờ
+      chat/ResultParts.jsx       # thẻ trả lời, thẻ từ chối, khối SQL, bảng kết quả
+      chat/api.js
+    utils/format.js      # định dạng số, thời gian; tách token SQL
+    styles/              # base.css (biến màu), app.css
+```
+
+## 5. Giao tiếp với API
+
+| Endpoint | Dùng ở | Ghi chú |
+| --- | --- | --- |
+| `POST /auth/login` | Đăng nhập | Trả JWT |
+| `GET /me` | Thanh đầu | Tên, vai trò, phạm vi dữ liệu |
+| `POST /sessions` | Phiên mới | |
+| `GET /sessions` | Danh sách phiên | |
+| `GET /sessions/{id}/messages` | Mở lại phiên | Chỉ chủ phiên được đọc |
+| `POST /chat` | Gửi câu hỏi | Trả `preview` (`columns`, tối đa 20 `rows`), `row_count`, `latency_ms` để hiển thị |
+
+Frontend không bao giờ gửi `role` hay `user_id`: backend lấy từ JWT.
+
+## 6. Xác thực và chờ phản hồi
+
+- Token lưu trong `sessionStorage` (mất khi đóng tab); API trả 401 thì xóa token và về trang đăng nhập.
+- Model chạy trên CPU có thể mất 20–90 giây mỗi câu: hiện đồng hồ đếm giây, cho phép hủy (`AbortController`), timeout phía trình duyệt 180 giây.
+- nginx: `proxy_read_timeout` dài hơn timeout của trình duyệt để không trả 504 khi backend vẫn đang xử lý.
+- Không lưu câu trả lời hay dữ liệu học sinh vào `localStorage`.
+
+## 7. Chạy và triển khai
+
+| Môi trường | Cách chạy |
+| --- | --- |
+| Phát triển | API: `uv run uvicorn app.api.main:app --port 8020`; giao diện: `cd frontend && npm install && npm run dev` rồi mở `http://localhost:5173`. Vite chuyển tiếp `/api` tới `http://127.0.0.1:8020` (đổi bằng `VITE_API_TARGET`) |
+| Docker | Build ảnh từ `frontend/Dockerfile`; nginx phục vụ bản build và chuyển tiếp `/api` tới service API trong `docker-compose.yml` |
+
+## 8. Kiểm thử
+
+- `npm run build` chạy ESLint rồi mới build.
+- Danh sách kiểm tra tay theo vai trò (đăng nhập, hỏi, hỏi tiếp, bị từ chối, đổi phiên, hết hạn token) — dùng lại kịch bản video.
