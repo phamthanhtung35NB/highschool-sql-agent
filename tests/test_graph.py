@@ -126,3 +126,48 @@ def test_non_select_statement_rejected(db: Database) -> None:
     result = agent.ask("Có bao nhiêu điểm?", ADMIN_UID, "admin")
 
     assert result["code"] == "FORBIDDEN_WRITE"
+
+def test_text_answer_without_query_is_nudged_once(db: Database) -> None:
+    """A model that answers from memory gets one reminder and then queries."""
+    sql = "SELECT COUNT(*) FROM students"
+    agent = make_agent(
+        db,
+        AIMessage("Tôi cần thêm thông tin về năm học."),  # rejected: no query yet
+        sql_call(sql),
+        AIMessage("Trường có 560 học sinh."),
+    )
+
+    result = agent.ask("Trường có bao nhiêu học sinh?", ADMIN_UID, "admin")
+
+    assert result["status"] == "ok"
+    assert result["sql"] == sql
+    assert result["answer"] == "Trường có 560 học sinh."
+
+def test_text_after_sql_error_is_nudged_to_retry(db: Database) -> None:
+    agent = make_agent(
+        db,
+        sql_call("SELECT nope FROM students", "c1"),
+        AIMessage("Câu lệnh có lỗi, tôi sẽ sửa lại."),  # rejected: gives up in text
+        sql_call("SELECT COUNT(*) FROM students", "c2"),
+        AIMessage("Có 560 học sinh."),
+    )
+
+    result = agent.ask("Có bao nhiêu học sinh?", ADMIN_UID, "admin")
+
+    assert result["status"] == "ok"
+    assert result["sql"] == "SELECT COUNT(*) FROM students"
+
+def test_ignored_reminder_is_accepted_without_looping(db: Database) -> None:
+    """One reminder per model step: if the model still answers in text, that answer stands."""
+    agent = make_agent(
+        db,
+        AIMessage("a"),
+        AIMessage("Bạn muốn hỏi năm học nào?"),  # reminder ignored
+        # no further replies: a third model call would raise and fail the test
+    )
+
+    result = agent.ask("Có bao nhiêu học sinh?", ADMIN_UID, "admin")
+
+    assert result["status"] == "ok"
+    assert result["answer"] == "Bạn muốn hỏi năm học nào?"
+    assert result["sql"] is None

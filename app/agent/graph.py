@@ -20,7 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
 from app.agent.context import load_profile
-from app.agent.prompts import build_system_prompt
+from app.agent.prompts import NUDGE_AFTER_ERROR, NUDGE_NO_QUERY, build_system_prompt
 from app.agent.state import AgentState
 from app.agent.tools import SchemaCatalog, identity, make_tools
 from app.config import Settings, get_settings
@@ -35,6 +35,9 @@ _WRITE_INTENT = re.compile(
     r"(?:xóa|xoá|sửa|cập nhật|thêm|chỉnh|đổi)\b",
     re.IGNORECASE,
 )
+
+# Reminders per question when the model answers in text instead of querying.
+MAX_NUDGES = 2
 
 
 class Agent:
@@ -63,6 +66,7 @@ class Agent:
             "profile": load_profile(self.db, role, user_id),
             "intent": None,
             "retry_count": 0,
+            "nudge_count": 0,
             "error": None,
             "result": None,
         }
@@ -76,8 +80,40 @@ class Agent:
     def agent(self, state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         schema = self.catalog.overview(state["role"], state["user_id"])
         system = SystemMessage(build_system_prompt(state["profile"], schema, state.get("last_sql")))
-        reply = self.llm.invoke([system, *state["messages"]], config)
-        return {"messages": [reply]}
+        history = [system, *state["messages"]]
+        reply = self.llm.invoke(history, config)
+        nudge = self._nudge_for(state, reply)
+        if nudge is None:
+            return {"messages": [reply]}
+        # Ask once more; the rejected reply and the reminder are not kept in history.
+        retry = self.llm.invoke([*history, reply, HumanMessage(nudge)], config)
+        return {"messages": [retry], "nudge_count": state.get("nudge_count", 0) + 1}
+
+    def _nudge_for(self, state: AgentState, reply: Any) -> str | None:
+        """Reminder for small models that answer in text instead of querying.
+
+        Returns None when the reply is acceptable: it calls a tool, the turn is not a
+        data question, the reminder budget is spent, or a query already succeeded.
+        """
+        if not isinstance(reply, AIMessage) or reply.tool_calls:
+            return None
+        if state.get("intent") != "query" or state.get("nudge_count", 0) >= MAX_NUDGES:
+            return None
+        sql_results = [
+            m
+            for m in _messages_since_last_question(state)
+            if isinstance(m, ToolMessage) and m.name == "run_sql_query"
+        ]
+        if not sql_results:
+            return NUDGE_NO_QUERY
+        error = _tool_error(sql_results[-1])
+        if (
+            error
+            and error.get("error") == ErrorCode.INVALID_SQL
+            and state.get("retry_count", 0) < self.settings.max_sql_retries
+        ):
+            return NUDGE_AFTER_ERROR.format(detail=error.get("detail") or error["error"])
+        return None
 
     def call_tools(self, state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         last = state["messages"][-1]
@@ -177,6 +213,20 @@ class Agent:
         state = self.graph.invoke({"messages": [HumanMessage(question)]}, config)
         return state["result"]
 
+
+def _messages_since_last_question(state: AgentState) -> list[Any]:
+    messages = state["messages"]
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], HumanMessage):
+            return messages[index + 1 :]
+    return list(messages)
+
+def _tool_error(message: ToolMessage) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(str(message.content))
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) and "error" in payload else None
 
 def _last_human_text(state: AgentState) -> str:
     for message in reversed(state["messages"]):
