@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     google_api_key: SecretStr | None = None
     gemini_model: str | None = None
 
+    # Conversation memory: a separate database the agent logins cannot reach.
+    memory_db_name: str = "agent_memory"
+    memory_db_user: str = "memory_owner"
+    memory_db_password: SecretStr | None = None
+
     # API: signed login tokens. JWT_SECRET must be a long random string.
     jwt_secret: SecretStr | None = None
     jwt_expire_minutes: int = 480
@@ -51,10 +56,17 @@ class Settings(BaseSettings):
         password: SecretStr = getattr(self, f"agent_{role}_password")
         return f"agent_{role}", password.get_secret_value()
 
-    def conninfo(self, user: str, password: str) -> str:
+    def conninfo(self, user: str, password: str, dbname: str | None = None) -> str:
         return (
-            f"host={self.db_host} port={self.db_port} dbname={self.postgres_db} "
+            f"host={self.db_host} port={self.db_port} dbname={dbname or self.postgres_db} "
             f"user={user} password={password} connect_timeout=5"
+        )
+
+    def memory_conninfo(self) -> str:
+        if self.memory_db_password is None:
+            raise RuntimeError("MEMORY_DB_PASSWORD is not set")
+        return self.conninfo(
+            self.memory_db_user, self.memory_db_password.get_secret_value(), self.memory_db_name
         )
 
 
