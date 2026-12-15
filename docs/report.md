@@ -56,3 +56,43 @@ erDiagram
 - Tên bảng, cột và giá trị liệt kê dùng tiếng Anh để LLM sinh SQL chính xác; nghĩa tiếng Việt nằm trong `COMMENT` của bảng và cột, được tool của agent đọc trực tiếp.
 
 **Dữ liệu mẫu** sinh bằng script có random seed cố định (chạy lại ra đúng dữ liệu cũ, nên đáp án của bộ câu hỏi đánh giá không đổi): 560 học sinh, 30 giáo viên, 24 lớp, 57.000 điểm, 3.858 lượt vắng hoặc đi muộn, 4.604 khoản thu và 5.129 lần nộp tiền. Học sinh lên lớp giữa hai năm học; học kỳ hiện tại chưa có điểm cuối kỳ, nên agent phải biết trả lời "chưa tính được điểm trung bình".
+
+## 3. Kiến trúc agent
+
+Agent là một graph LangGraph gồm sáu node:
+
+```mermaid
+flowchart LR
+    S([câu hỏi]) --> L[load_context] --> G{guard}
+    G -- vi phạm --> R[refuse] --> E([kết quả])
+    G -- hợp lệ --> A[agent]
+    A -- gọi tool --> T[tools]
+    T -- kết quả / lỗi SQL --> A
+    T -- lỗi quyền, hết lượt sửa --> R
+    A -- trả lời --> P[respond] --> E
+```
+
+| Node | Nhiệm vụ |
+| --- | --- |
+| `load_context` | Lấy `user_id`, `role` từ cấu hình của lượt chạy (gốc là JWT, không bao giờ từ nội dung chat); nạp hồ sơ người hỏi: lớp đang học, lớp chủ nhiệm, lớp và môn đang dạy theo từng năm học, danh sách học kỳ |
+| `guard` | Luật cố định chặn sớm yêu cầu ghi dữ liệu, yêu cầu đổi quyền qua tin nhắn, câu hỏi ngoài phạm vi của role; nhận ra lời chào để không ép truy vấn |
+| `agent` | Gọi LLM với system prompt và lịch sử hội thoại; LLM chọn tool hoặc trả lời |
+| `tools` | Chạy tool LLM yêu cầu; đếm số lần SQL lỗi |
+| `respond` | Đóng gói câu trả lời, câu SQL đã chạy, số dòng và 20 dòng kết quả đầu (không gọi LLM thêm) |
+| `refuse` | Trả lỗi theo định dạng thống nhất `{status, code, message}` |
+
+**Tools.** LLM chỉ điền câu SQL hoặc tên bảng; danh tính người hỏi được tool đọc từ cấu hình của lượt chạy.
+
+| Tool | Chức năng |
+| --- | --- |
+| `list_tables` | Các bảng role được phép xem, kèm mô tả |
+| `get_table_schema` | Cột, kiểu, ràng buộc và mô tả của các bảng được chọn |
+| `run_sql_query` | Kiểm tra SQL bằng validator rồi chạy bằng login chỉ đọc của role; trả tối đa 100 dòng |
+
+**System prompt** đưa sẵn những thứ model nhỏ hay đoán sai: danh sách bảng và cột mà role được xem kèm giá trị hợp lệ của các cột liệt kê (lấy tự động từ `CHECK`), danh sách học kỳ kèm id và học kỳ hiện tại, id lớp của người hỏi, đường nối giữa các bảng, công thức nghiệp vụ, và năm ví dụ thuộc các dạng câu hỏi khác nhau.
+
+**Thích nghi với model nhỏ.** Với Qwen2.5 3B chạy trên CPU, ba cơ chế giúp tăng số câu trả lời đúng trên bộ câu thử từ 2/5 lên 7/9:
+
+- Model trả lời bằng lời mà chưa truy vấn, hoặc gặp lỗi SQL thì chỉ giải thích thay vì sửa: node `agent` nhắc thêm một lần rồi hỏi lại.
+- SQL dùng cột không tồn tại: lỗi trả về kèm danh sách cột thật của các bảng trong câu và tên bảng thật sự có cột đó.
+- SQL sai cú pháp hoặc sai tên được trả lại cho model tự sửa, tối đa 3 lần. Lỗi quyền thì dừng ngay, không thử lại.
