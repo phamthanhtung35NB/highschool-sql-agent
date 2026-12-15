@@ -16,6 +16,7 @@ class AgentState(MessagesState):
     intent: str | None
     last_sql: str | None
     last_row_count: int | None
+    last_preview: dict[str, Any] | None  # columns and first rows of the last result
     retry_count: int
     nudge_count: int  # reminders sent this question when the model skipped querying
     error: dict[str, Any] | None  # AgentError.to_dict() when the run stops early

@@ -61,6 +61,7 @@ def test_answers_after_running_sql(db: Database) -> None:
         "answer": "Trường có 560 học sinh.",
         "sql": sql,
         "row_count": 1,
+        "preview": {"columns": ["count"], "rows": [[560]], "truncated": False},
     }
 
 
