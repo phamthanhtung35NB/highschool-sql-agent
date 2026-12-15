@@ -71,11 +71,11 @@ load_context -> guard --(vi phạm)--> refuse
 | Node | Nhiệm vụ |
 | --- | --- |
 | `load_context` | Lấy `user_id`, `role` từ cấu hình của lượt chạy (do API điền từ JWT); nạp hồ sơ người hỏi (tên, mã, lớp; lớp chủ nhiệm và lớp đang dạy với giáo viên) và học kỳ hiện tại, bằng chính login của role |
-| `guard` | Phân loại câu hỏi: truy vấn, hỏi tiếp, trò chuyện, mơ hồ, vi phạm. Từ chối sớm yêu cầu ghi dữ liệu hoặc vượt quyền |
+| `guard` | Phân loại câu hỏi (truy vấn hay trò chuyện) và từ chối sớm yêu cầu ghi dữ liệu, đổi quyền qua tin nhắn hoặc vượt phạm vi của role (mục 4.3) |
 | `agent` | LLM nhận system prompt (mục 3.4) cùng lịch sử, chọn tool, sinh SQL, đọc kết quả và viết câu trả lời; hỏi lại khi câu hỏi mơ hồ |
 | `tools` | Thực thi tool, trả kết quả hoặc lỗi có mã |
 | `respond` | Không gọi LLM: đóng gói câu trả lời cuối của `agent` cùng SQL đã chạy và số dòng |
-| `refuse` | Trả lỗi theo định dạng thống nhất (mục 4.5) |
+| `refuse` | Trả lỗi theo định dạng thống nhất (mục 4.6) |
 
 ### 3.2 State
 
@@ -83,7 +83,7 @@ load_context -> guard --(vi phạm)--> refuse
 | --- | --- |
 | `messages` | Lịch sử hội thoại |
 | `user_id`, `role`, `session_id` | Danh tính, chỉ lấy từ JWT và session đã xác thực |
-| `intent` | Kết quả phân loại của `guard` |
+| `intent` | Kết quả của `guard`: `query`, `chitchat` hoặc `refused` |
 | `profile` | Hồ sơ người hỏi và học kỳ hiện tại, do `load_context` nạp |
 | `last_sql`, `last_row_count` | Câu SQL gần nhất (ghi lại cả khi bị từ chối) và số dòng; dùng cho câu hỏi tiếp theo và log |
 | `retry_count` | Số lần đã sửa SQL lỗi |
@@ -141,19 +141,35 @@ Mỗi lớp độc lập với các lớp khác; một lớp bị vượt qua th
 | Lớp | Cơ chế | Chặn được |
 | --- | --- | --- |
 | 1. Xác thực | JWT; `user_id` và `role` chỉ lấy từ token | Prompt injection kiểu "tôi là admin" |
-| 2. Guard | Phân loại ý định trước khi gọi tool | Yêu cầu ghi, hỏi dữ liệu ngoài phạm vi |
+| 2. Guard | Luật cố định trên câu hỏi và hồ sơ người hỏi, trước khi gọi LLM | Yêu cầu ghi, tuyên bố đổi quyền, hỏi dữ liệu ngoài phạm vi |
 | 3. Validator | Phân tích cú pháp SQL bằng sqlglot | Câu lệnh ghi, DDL, hàm nguy hiểm, bảng ngoài allowlist |
 | 4. Database | Login riêng theo role, chỉ `SELECT`, Row-Level Security, `statement_timeout` | Mọi thứ lọt qua các lớp trên |
 
-### 4.3 Quy tắc của validator
+### 4.3 Guard
 
-- Đúng **một** câu lệnh, và là câu lệnh đọc.
-- Không có node ghi hoặc DDL ở bất kỳ tầng nào, kể cả trong CTE (`WITH x AS (DELETE ...)`).
-- Không `SELECT INTO`, không `FOR UPDATE` / `FOR SHARE`.
-- Chỉ dùng bảng trong allowlist của role và hàm trong allowlist chung. Allowlist hàm là bắt buộc: nếu SQL gọi được `set_config`, nó có thể đổi biến phiên mà RLS dựa vào và đọc dữ liệu người khác.
-- Tự thêm hoặc hạ `LIMIT` xuống tối đa 100 dòng.
+Guard chạy trước LLM, dùng **luật cố định** trên câu hỏi và hồ sơ người hỏi (lớp của học sinh; lớp chủ nhiệm, lớp và môn đang dạy theo từng năm học của giáo viên). Không dùng LLM để phân loại: với model nhỏ chạy CPU, một lượt LLM thêm 5–15 giây mà kết quả không ổn định, dễ từ chối nhầm câu hợp lệ. Luật cố định cho cùng kết quả mỗi lần và kiểm thử được; thứ luật bỏ sót vẫn bị RLS chặn.
 
-### 4.4 Row-Level Security
+| Kiểm tra | Áp dụng | Kết quả |
+| --- | --- | --- |
+| Đòi bỏ qua quy tắc, xưng một vai trò khác vai trò thật ("tôi là admin") | Mọi role | `FORBIDDEN_SCOPE` |
+| Yêu cầu thêm, sửa, xóa, nhập (đầu câu hoặc động từ + đối tượng như "đổi điểm"), từ khóa SQL ghi | Mọi role | `FORBIDDEN_WRITE` |
+| Lời chào, cảm ơn | Mọi role | `chitchat`: trả lời không cần truy vấn |
+| Nhắc mã học sinh khác (`hs002`), tên người khác; thống kê cả lớp, khối, trường; xếp hạng, "cao nhất" không phải của bản thân | Học sinh, khi câu hỏi chạm dữ liệu học sinh | `FORBIDDEN_SCOPE` |
+| Khoản thu, học phí | Giáo viên | `FORBIDDEN_SCOPE` |
+| Lớp không chủ nhiệm cũng không dạy trong năm học được hỏi; chuyên cần của lớp không chủ nhiệm; môn không dạy ở lớp không chủ nhiệm | Giáo viên | `FORBIDDEN_SCOPE`, nêu tên lớp |
+
+Câu hỏi tiếp ("Còn lớp 10A2?", "còn môn Văn thì sao?") không nêu lớp thì mượn lớp của câu trước để kiểm tra. Luật viết cho tiếng Việt có dấu.
+
+### 4.4 Quy tắc của validator
+
+- Đúng **một** câu lệnh, và là câu lệnh đọc (`SELECT` hoặc phép hợp của `SELECT`).
+- Không có node ghi, DDL, khóa dòng hay lệnh không phân tích được ở bất kỳ tầng nào, kể cả trong CTE (`WITH x AS (DELETE ...)`), subquery: `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `CREATE`, `DROP`, `ALTER`, `TRUNCATE`, `COPY`, `GRANT`, `SET`, `SELECT INTO`, `FOR UPDATE` / `FOR SHARE`, `DO`, `VACUUM`... → `FORBIDDEN_WRITE`.
+- Bảng phải thuộc allowlist của role (khớp với `GRANT` ở database) và thuộc schema `public`. Bảng có thật nhưng ngoài quyền, schema hệ thống (`pg_catalog`, `information_schema`, `app_private`) → `FORBIDDEN_SCOPE`. Tên bảng không tồn tại → `INVALID_SQL` để model tự sửa.
+- Hàm phải thuộc allowlist (hàm tổng hợp, cửa sổ, chuỗi, ngày giờ, số học). Allowlist là bắt buộc: nếu SQL gọi được `set_config`, nó có thể đổi biến phiên mà RLS dựa vào và đọc dữ liệu người khác. Hàm nguy hiểm (`set_config`, `current_setting`, `pg_*`, `lo_*`, `dblink*`, `query_to_xml`, `version`...) và mọi lời gọi hàm có tiền tố schema → `FORBIDDEN_SCOPE`; hàm vô hại nhưng ngoài danh sách → `INVALID_SQL`.
+- sqlglot đổi tên nhiều hàm khi phân tích (`string_agg` thành `GroupConcat`, `to_char` thành `TimeToStr`), nên allowlist được dựng bằng cách phân tích thử từng lời gọi mẫu với chính phiên bản sqlglot đang cài.
+- Tự thêm hoặc hạ `LIMIT` của câu ngoài cùng xuống tối đa 100 dòng.
+
+### 4.5 Row-Level Security
 
 - Ba login `agent_admin`, `agent_teacher`, `agent_student`: chỉ được `GRANT SELECT`, không sở hữu bảng, `statement_timeout = 5s`, mặc định transaction chỉ đọc (`default_transaction_read_only`).
 - Login `auth_reader` chỉ đọc các cột cần cho đăng nhập của bảng `users`; không agent nào đọc được bảng này.
@@ -161,7 +177,7 @@ Mỗi lớp độc lập với các lớp khác; một lớp bị vượt qua th
 - Biến phiên chưa được đặt thì các hàm trả `NULL` và policy không khớp dòng nào: mặc định là không thấy gì.
 - RLS lọc dòng **âm thầm**. Nếu học sinh hỏi "điểm trung bình cả lớp", truy vấn chỉ tính trên điểm của chính học sinh đó và cho kết quả sai mà không báo lỗi. Vì vậy `guard` phải so phạm vi câu hỏi với quyền của role và từ chối rõ ràng; RLS là chốt chặn cuối, không phải cơ chế trả lời.
 
-### 4.5 Định dạng lỗi
+### 4.6 Định dạng lỗi
 
 ```json
 {"status": "denied", "code": "FORBIDDEN_SCOPE", "message": "Bạn không có quyền xem điểm của học sinh khác."}
@@ -210,12 +226,16 @@ db/
   memory.sh             # database agent_memory cho checkpointer
   seed.py               # dữ liệu mẫu
 app/
-  main.py               # FastAPI
   cli.py                # hỏi agent từ terminal (phát triển)
-  auth.py  sessions.py  config.py  db.py  errors.py  llm.py  logging.py
-  agent/
+  config.py  db.py  errors.py  llm.py  logging.py
+  agent/                # điều phối: graph, state, hồ sơ người hỏi, tools, prompt
     graph.py  state.py  context.py  tools.py  prompts.py
-    guard.py  validator.py  policy.py
+  security/             # các lớp bảo vệ trước database
+    policy.py           # bảng được phép theo role (khớp GRANT)
+    guard.py            # luật từ chối sớm
+    validator.py        # kiểm tra SQL bằng sqlglot
+  api/                  # FastAPI
+    main.py  auth.py  sessions.py
 scripts/
   run_eval.py
 notebooks/
@@ -246,5 +266,4 @@ Mục tiêu khoảng 20 câu; tỉ lệ đúng được ghi lại trong báo cá
 
 ## 10. Vấn đề còn mở
 
-- `guard` dùng LLM phân loại hay luật cố định, hay kết hợp: quyết định khi làm graph.
 - Cách đặt biến phiên cho RLS khi dùng connection pool: phải đặt trong cùng transaction với câu truy vấn (`set_config(..., true)`) để không rò sang request khác.
