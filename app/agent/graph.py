@@ -31,6 +31,9 @@ from app.security.guard import check_request
 # Reminders per question when the model answers in text instead of querying.
 MAX_NUDGES = 2
 
+# Rows of the last query result returned to the caller for display.
+PREVIEW_ROWS = 20
+
 
 class Agent:
     def __init__(
@@ -59,6 +62,7 @@ class Agent:
             "intent": None,
             "retry_count": 0,
             "nudge_count": 0,
+            "last_preview": None,
             "error": None,
             "result": None,
         }
@@ -121,12 +125,19 @@ class Agent:
                 # Recorded before running, so refused or failing SQL is still reported.
                 update["last_sql"] = call["args"].get("sql")
                 update["last_row_count"] = None
+                update["last_preview"] = None
             try:
                 if tool is None:
                     raise AgentError(ErrorCode.INVALID_SQL, detail=f"unknown tool {call['name']}")
                 content = tool.invoke(call["args"], config)
                 if call["name"] == "run_sql_query":
-                    update["last_row_count"] = json.loads(content)["row_count"]
+                    payload = json.loads(content)
+                    update["last_row_count"] = payload["row_count"]
+                    update["last_preview"] = {
+                        "columns": payload["columns"],
+                        "rows": payload["rows"][:PREVIEW_ROWS],
+                        "truncated": payload["truncated"],
+                    }
             except (AgentError, ValidationError) as exc:
                 err = (
                     exc
@@ -156,6 +167,7 @@ class Agent:
                 "answer": answer,
                 "sql": state.get("last_sql"),
                 "row_count": state.get("last_row_count"),
+                "preview": state.get("last_preview"),
             }
         }
 
