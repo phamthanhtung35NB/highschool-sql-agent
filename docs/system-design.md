@@ -193,10 +193,18 @@ Câu hỏi tiếp ("Còn lớp 10A2?", "còn môn Văn thì sao?") không nêu l
 
 ## 5. Quản lý ngữ cảnh
 
-- Checkpointer `PostgresSaver` của LangGraph, `thread_id = session_id`, lưu ở database `agent_memory` với login riêng.
-- Bảng ánh xạ `session_id → user_id` nằm cùng `agent_memory`; mọi request kiểm tra người gọi sở hữu session trước khi nạp lịch sử.
-- Chỉ đưa khoảng 10 lượt gần nhất vào prompt; giữ `last_sql` để xử lý câu hỏi tiếp theo.
-- Ví dụ: "Điểm trung bình môn Toán khối 10 học kỳ 2 năm ngoái?" rồi "Còn khối 11?" → agent giữ môn và học kỳ, chỉ đổi khối.
+| Thành phần | Lưu ở | Nội dung |
+| --- | --- | --- |
+| Checkpointer `PostgresSaver` (LangGraph) | `agent_memory` | Toàn bộ state của graph theo `thread_id = session_id`: tin nhắn, `last_sql`, kết quả gần nhất |
+| `chat_sessions` | `agent_memory` | Chủ sở hữu (`user_id`), tiêu đề (câu hỏi đầu), thời điểm tạo và cập nhật |
+| `chat_messages` | `agent_memory` | Từng cặp câu hỏi và kết quả `/chat` trả về, để giao diện mở lại phiên cũ |
+
+- Database `agent_memory` tách khỏi `school`, có login riêng `memory_owner` (tạo bởi `db/memory.sh`). Các login `agent_*` không có quyền `CONNECT` vào `agent_memory`, `memory_owner` không có quyền `CONNECT` vào `school`: kết nối mà agent dùng để chạy SQL vẫn chỉ đọc.
+- Bảng session do ứng dụng tạo khi khởi động (`CREATE TABLE IF NOT EXISTS`); bảng checkpoint do `PostgresSaver.setup()` tạo. Một connection pool dùng chung (`autocommit`, không prepared statement, dòng dạng dict, theo yêu cầu của `PostgresSaver`).
+- Mọi request kiểm tra người gọi sở hữu session trước khi nạp lịch sử; session không tồn tại và session của người khác trả cùng một lỗi `SESSION_NOT_OWNED`, nên không dò được id.
+- **Lịch sử đưa vào prompt**: chỉ 10 lượt gần nhất (`HISTORY_TURNS`), cắt theo lượt (mỗi lượt bắt đầu bằng câu hỏi của người dùng) nên không bao giờ tách rời lời gọi tool và kết quả của nó. **Các lượt bị từ chối được bỏ ra**: model nhỏ từng lẫn nội dung của yêu cầu bị từ chối (mã học sinh khác) vào câu trả lời sau. Checkpointer vẫn lưu đầy đủ, chỉ prompt bị cắt.
+- `last_sql` được đưa vào system prompt để xử lý câu hỏi tiếp.
+- Ví dụ đã chạy thật: "Khối 10 năm nay có bao nhiêu học sinh nữ?" → khởi động lại API → "Còn khối 11 thì sao?": agent giữ điều kiện năm học và giới tính, chỉ đổi khối.
 
 ## 6. Tracing và logging
 
@@ -219,7 +227,7 @@ Câu hỏi tiếp ("Còn lớp 10A2?", "còn môn Văn thì sao?") không nêu l
 - `user_id` và `role` chỉ lấy từ JWT; thân request có gửi kèm `role` hay `user_id` cũng bị bỏ qua.
 - Sai mật khẩu và tên đăng nhập không tồn tại trả cùng một lỗi, cùng thời gian xử lý (luôn chạy bcrypt), để không dò được tên đăng nhập.
 - Agent từ chối (`denied`) vẫn là HTTP 200 vì đó là một câu trả lời hợp lệ; dùng session của người khác trả HTTP 403 `SESSION_NOT_OWNED`.
-- Bản hiện tại lưu session và lịch sử hội thoại trong bộ nhớ của tiến trình API (mất khi khởi động lại); phần quản lý ngữ cảnh (mục 5) chuyển sang database `agent_memory`.
+- Session và lịch sử hội thoại lưu trong database `agent_memory` (mục 5), còn nguyên sau khi khởi động lại API.
 - Chạy: `uv run uvicorn app.api.main:app --port 8020`.
 
 ## 8. Cấu trúc mã nguồn
@@ -238,6 +246,7 @@ db/
 app/
   cli.py                # hỏi agent từ terminal (phát triển)
   config.py  db.py  errors.py  llm.py  logging.py
+  memory.py             # pool tới agent_memory, checkpointer PostgresSaver
   agent/                # điều phối: graph, state, hồ sơ người hỏi, tools, prompt
     graph.py  state.py  context.py  tools.py  prompts.py
   security/             # các lớp bảo vệ trước database
