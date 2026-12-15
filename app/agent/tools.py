@@ -160,6 +160,7 @@ class SchemaCatalog:
         return self._overview[role]
 
 
+_MISSING_COLUMN = re.compile(r'column "?(?:\w+\.)?(\w+)"? does not exist')
 _TABLE_REF = re.compile(r"\b(?:from|join)\s+([a-z_][a-z0-9_]*)", re.IGNORECASE)
 
 def with_column_hint(exc: AgentError, sql: str, table_lines: dict[str, str]) -> AgentError:
@@ -172,10 +173,20 @@ def with_column_hint(exc: AgentError, sql: str, table_lines: dict[str, str]) -> 
         return exc
     tables = dict.fromkeys(name.lower() for name in _TABLE_REF.findall(sql))
     lines = [table_lines[name] for name in tables if name in table_lines]
-    if not lines:
+    hint = ["Các cột thật sự có của các bảng trong câu SQL:", *lines] if lines else []
+    missing = _MISSING_COLUMN.search(exc.detail or "")
+    if missing:
+        column = missing.group(1).lower()
+        owners = [
+            name
+            for name, line in table_lines.items()
+            if re.search(rf"[(,]\s*{re.escape(column)}\b", line)
+        ]
+        if owners:
+            hint.append(f"Cột {column} chỉ có ở bảng: {', '.join(owners)} (cần JOIN bảng đó).")
+    if not hint:
         return exc
-    hint = "\n".join(["Các cột thật sự có của các bảng trong câu SQL:", *lines])
-    return AgentError(exc.code, exc.message, f"{exc.detail}\n{hint}")
+    return AgentError(exc.code, exc.message, "\n".join([exc.detail or "", *hint]))
 
 def check_read_only(sql: str) -> str:
     """Minimal pre-check before the full validator: a single SELECT or WITH statement."""
