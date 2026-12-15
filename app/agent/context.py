@@ -44,6 +44,29 @@ _TEACHING_SQL = """
 """
 
 
+# Every year, for the guard: which classes the teacher may ask about, and which subjects.
+_HOMEROOM_ALL_SQL = "SELECT name, school_year FROM classes WHERE homeroom_teacher_id = %s"
+_TAUGHT_ALL_SQL = """
+    SELECT c.name, c.school_year, su.code
+    FROM teaching_assignments ta
+    JOIN classes c ON c.id = ta.class_id
+    JOIN subjects su ON su.id = ta.subject_id
+    WHERE ta.teacher_id = %s
+"""
+
+def teacher_scope(db: Database, role: Role, user_id: int, teacher_id: int) -> dict[str, Any]:
+    """Classes a teacher heads or teaches, per school year (JSON-friendly)."""
+    homeroom: dict[str, list[str]] = {}
+    for name, year in db.run_readonly(role, user_id, _HOMEROOM_ALL_SQL, (teacher_id,)).rows:
+        homeroom.setdefault(year, []).append(name)
+    taught: dict[str, dict[str, list[str]]] = {}
+    rows = db.run_readonly(role, user_id, _TAUGHT_ALL_SQL, (teacher_id,), max_rows=1000).rows
+    for name, year, subject in rows:
+        subjects = taught.setdefault(year, {}).setdefault(name, [])
+        if subject not in subjects:
+            subjects.append(subject)
+    return {"homeroom": homeroom, "taught": taught}
+
 def previous_school_year(school_year: str) -> str:
     start = int(school_year.split("-")[0])
     return f"{start - 1}-{start}"
@@ -125,6 +148,7 @@ def load_profile(db: Database, role: Role, user_id: int) -> dict[str, Any]:
                 name=name,
                 homeroom=homeroom,
                 teaching=[f"{c} - {s} (classes.id = {cid})" for c, s, cid in teaching],
+                scope=teacher_scope(db, role, user_id, tid),
             )
             profile["who"] = (
                 f"Giáo viên {name} (mã {code}, teachers.id = {tid}). "

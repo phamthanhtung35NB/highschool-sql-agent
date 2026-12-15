@@ -18,6 +18,7 @@ from langchain_core.tools import BaseTool, tool
 from app.config import Role
 from app.db import Database
 from app.errors import AgentError, ErrorCode
+from app.security.validator import validate_sql
 
 _TABLES_SQL = """
     SELECT c.relname, coalesce(obj_description(c.oid, 'pg_class'), '')
@@ -188,20 +189,6 @@ def with_column_hint(exc: AgentError, sql: str, table_lines: dict[str, str]) -> 
         return exc
     return AgentError(exc.code, exc.message, "\n".join([exc.detail or "", *hint]))
 
-def check_read_only(sql: str) -> str:
-    """Minimal pre-check before the full validator: a single SELECT or WITH statement."""
-    statement = sql.strip().rstrip(";").strip()
-    if not statement:
-        raise AgentError(ErrorCode.INVALID_SQL, detail="empty query")
-    if ";" in statement:
-        raise AgentError(ErrorCode.INVALID_SQL, detail="only one statement is allowed")
-    first = statement.split(None, 1)[0].lower()
-    if first not in {"select", "with"}:
-        code = ErrorCode.INVALID_SQL if first.startswith("(") else ErrorCode.FORBIDDEN_WRITE
-        raise AgentError(code, detail=f"only SELECT queries are allowed, got {first.upper()}")
-    return statement
-
-
 def make_tools(db: Database, catalog: SchemaCatalog) -> list[BaseTool]:
     @tool
     def list_tables(config: RunnableConfig) -> str:
@@ -218,10 +205,13 @@ def make_tools(db: Database, catalog: SchemaCatalog) -> list[BaseTool]:
 
     @tool
     def run_sql_query(sql: str, config: RunnableConfig) -> str:
-        """Chạy một câu SELECT (PostgreSQL) và trả kết quả dạng JSON (tối đa 100 dòng)."""
+        """Chạy một câu SELECT (PostgreSQL) và trả kết quả dạng JSON (tối đa 100 dòng).
+
+        Câu SQL được kiểm tra bởi validator trước khi chạy; không có đường nào khác.
+        """
         role, user_id = identity(config)
         try:
-            result = db.run_readonly(role, user_id, check_read_only(sql))
+            result = db.run_readonly(role, user_id, validate_sql(sql, role))
         except AgentError as exc:
             raise with_column_hint(exc, sql, catalog.table_lines(role, user_id)) from exc
         payload: dict[str, Any] = result.to_dict()
