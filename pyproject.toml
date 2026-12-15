@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.168.1",
     "langchain-ollama>=1.2.0",
     "langgraph>=1.3.3",
+    "langgraph-checkpoint-postgres>=3.3.0",
     "psycopg[binary,pool]>=3.3.10",
     "pydantic-settings>=2.16.4",
     "pyjwt>=2.15.1",
