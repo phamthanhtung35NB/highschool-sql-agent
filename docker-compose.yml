@@ -14,6 +14,7 @@ services:
       AGENT_TEACHER_PASSWORD: ${AGENT_TEACHER_PASSWORD:?Set AGENT_TEACHER_PASSWORD in .env}
       AGENT_STUDENT_PASSWORD: ${AGENT_STUDENT_PASSWORD:?Set AGENT_STUDENT_PASSWORD in .env}
       AUTH_READER_PASSWORD: ${AUTH_READER_PASSWORD:?Set AUTH_READER_PASSWORD in .env}
+      MEMORY_DB_PASSWORD: ${MEMORY_DB_PASSWORD:?Set MEMORY_DB_PASSWORD in .env}
     ports:
       - "127.0.0.1:${DB_PORT:-5440}:5432"
     volumes:
@@ -23,6 +24,7 @@ services:
       - ./db/schema_comments.sql:/docker-entrypoint-initdb.d/02-schema-comments.sql:ro
       - ./db/roles.sh:/docker-entrypoint-initdb.d/03-roles.sh:ro
       - ./db/rls.sql:/docker-entrypoint-initdb.d/04-rls.sql:ro
+      - ./db/memory.sh:/docker-entrypoint-initdb.d/05-memory.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
