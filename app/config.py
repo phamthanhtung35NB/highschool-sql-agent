@@ -46,6 +46,13 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 480
     cors_origins: str = ""  # comma-separated; empty when the UI is served from the same origin
 
+    # Observability: JSON logs, and LangSmith traces when a key is configured.
+    log_level: str = "INFO"
+    log_file: str | None = "logs/app.log"
+    langsmith_tracing: bool = False
+    langsmith_api_key: SecretStr | None = None
+    langsmith_project: str = "highschool-sql-agent"
+
     # Agent limits.
     max_rows: int = 100
     max_sql_retries: int = 3
