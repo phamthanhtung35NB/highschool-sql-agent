@@ -208,9 +208,19 @@ Câu hỏi tiếp ("Còn lớp 10A2?", "còn môn Văn thì sao?") không nêu l
 
 | Endpoint | Chức năng |
 | --- | --- |
-| `POST /auth/login` | Nhận username, password; trả JWT |
+| `POST /auth/login` | Nhận username, password; kiểm tra bằng login `auth_reader` và bcrypt; trả JWT (HS256, có hạn) |
+| `GET /me` | Tên, vai trò, phạm vi dữ liệu của người đăng nhập (dùng cho thanh đầu giao diện) |
 | `POST /sessions` | Tạo session hội thoại mới cho người dùng hiện tại |
-| `POST /chat` | Nhận `session_id` và `message`; trả câu trả lời, SQL đã chạy, trạng thái |
+| `GET /sessions` | Các session của người dùng hiện tại |
+| `GET /sessions/{id}/messages` | Câu hỏi và kết quả đã có trong một session; chỉ chủ session được đọc |
+| `POST /chat` | Nhận `session_id` và `message` (≤ 1000 ký tự); trả câu trả lời, SQL đã chạy, số dòng, tối đa 20 dòng kết quả đầu, thời gian xử lý, hoặc mã lỗi |
+| `GET /health` | Kiểm tra API còn sống |
+
+- `user_id` và `role` chỉ lấy từ JWT; thân request có gửi kèm `role` hay `user_id` cũng bị bỏ qua.
+- Sai mật khẩu và tên đăng nhập không tồn tại trả cùng một lỗi, cùng thời gian xử lý (luôn chạy bcrypt), để không dò được tên đăng nhập.
+- Agent từ chối (`denied`) vẫn là HTTP 200 vì đó là một câu trả lời hợp lệ; dùng session của người khác trả HTTP 403 `SESSION_NOT_OWNED`.
+- Bản hiện tại lưu session và lịch sử hội thoại trong bộ nhớ của tiến trình API (mất khi khởi động lại); phần quản lý ngữ cảnh (mục 5) chuyển sang database `agent_memory`.
+- Chạy: `uv run uvicorn app.api.main:app --port 8020`.
 
 ## 8. Cấu trúc mã nguồn
 
