@@ -59,12 +59,13 @@ erDiagram
 
 ## 3. Kiến trúc agent
 
-Agent là một graph LangGraph gồm sáu node:
+Agent là một graph LangGraph gồm bảy node:
 
 ```mermaid
 flowchart LR
     S([câu hỏi]) --> L[load_context] --> G{guard}
     G -- vi phạm --> R[refuse] --> E([kết quả])
+    G -- hỏi khả năng --> H[help] --> E
     G -- hợp lệ --> A[agent]
     A -- gọi tool --> T[tools]
     T -- kết quả / lỗi SQL --> A
@@ -80,6 +81,7 @@ flowchart LR
 | `tools` | Chạy tool LLM yêu cầu; đếm số lần SQL lỗi |
 | `respond` | Đóng gói câu trả lời, câu SQL đã chạy, số dòng và 20 dòng kết quả đầu (không gọi LLM thêm) |
 | `refuse` | Trả lỗi theo định dạng thống nhất `{status, code, message}` |
+| `help` | Trả lời "bạn làm được gì" bằng đoạn viết sẵn theo role (model 3B hay bịa dữ liệu mẫu) |
 
 **Tools.** LLM chỉ điền câu SQL hoặc tên bảng; danh tính người hỏi được tool đọc từ cấu hình của lượt chạy.
 
@@ -105,7 +107,7 @@ Một câu hỏi đi qua API (`POST /chat`) như sau:
 2. **Nạp ngữ cảnh.** Checkpointer đọc state của session từ database `agent_memory`; hồ sơ người hỏi được nạp bằng chính login của role.
 3. **Guard.** Luật cố định từ chối sớm yêu cầu ghi, yêu cầu đổi quyền qua tin nhắn và câu hỏi ngoài phạm vi; không tốn lượt gọi LLM.
 4. **Agent và tools.** LLM viết SQL; SQL được validator kiểm tra rồi chạy bằng login chỉ đọc của role; lỗi có thể sửa được trả lại cho LLM.
-5. **Trả lời và ghi vết.** Kết quả lưu vào session; một dòng log JSON và một trace LangSmith cùng mang `request_id` của câu hỏi.
+5. **Trả lời và ghi vết.** Kết quả lưu vào session kèm trace của lượt; một dòng log JSON và một trace LangSmith cùng mang `request_id` của câu hỏi.
 
 **Bốn lớp bảo vệ độc lập.** Một lớp bị vượt qua thì lớp sau vẫn chặn.
 
@@ -122,7 +124,7 @@ Lỗi trả theo một định dạng: `{"status": "denied", "code": "FORBIDDEN_
 
 **Ngữ cảnh hội thoại.** State của graph được lưu bằng `PostgresSaver` theo `thread_id = session_id` trong database `agent_memory`, tách khỏi dữ liệu trường; các login của agent không kết nối được vào database này. Prompt chỉ nhận 10 lượt gần nhất (cắt theo lượt, không tách lời gọi tool khỏi kết quả của nó), bỏ các lượt bị từ chối, và kèm câu SQL gần nhất để xử lý câu hỏi tiếp. Ví dụ đã chạy: "Khối 10 năm nay có bao nhiêu học sinh nữ?", khởi động lại API, rồi "Còn khối 11 thì sao?": agent giữ điều kiện năm học và giới tính, chỉ đổi khối.
 
-**Tracing và logging.** Trace LangSmith cho thấy từng node, lời gọi LLM, SQL trước và sau validator, thời gian chạy SQL; span database chỉ ghi số dòng, không ghi dữ liệu học sinh. Log JSON ghi mỗi câu hỏi một dòng: người hỏi, ý định, trạng thái, mã lỗi, SQL, số dòng, số lần sửa SQL, thời gian xử lý; các trường dạng mật khẩu, token, API key bị che trước khi ghi.
+**Tracing và logging.** Mỗi câu trả lời kèm trace do ứng dụng tự ghi (từng node kèm input/output tóm tắt, lời gọi LLM kèm thời gian và token, validator, database, luật guard), giao diện vẽ thành dòng thời gian; trace không chứa system prompt. Trace LangSmith cho thấy từng node, lời gọi LLM, SQL trước và sau validator, thời gian chạy SQL; span database chỉ ghi số dòng, không ghi dữ liệu học sinh. Log JSON ghi mỗi câu hỏi một dòng: người hỏi, ý định, trạng thái, mã lỗi, SQL, số dòng, số lần sửa SQL, thời gian xử lý; các trường dạng mật khẩu, token, API key bị che trước khi ghi.
 
 ## 5. Kết quả đánh giá
 
@@ -141,10 +143,10 @@ Thời gian trả lời trung bình 34 giây (p95: 73 giây); câu bị từ ch�
 
 ## 6. Hạn chế và hướng cải thiện
 
-- **Model nhỏ chạy trên CPU.** `qwen2.5:3b` trả lời mỗi câu trong 20–90 giây và còn sai ở câu cần nối nhiều bảng (đoán ra cột không tồn tại). Hướng: model lớn hơn hoặc chạy GPU; `config/config.yaml` đã có sẵn profile cho laptop GPU và Gemini, đổi mà không sửa code.
-- **Guard bằng luật** chỉ nhận ra những mẫu câu đã viết, với tiếng Việt có dấu. Cách diễn đạt lạ có thể lọt qua guard; RLS vẫn chặn dữ liệu, nhưng khi đó người dùng nhận câu trả lời thiếu thay vì lời từ chối. Hướng: thêm bước LLM phân loại phạm vi khi dùng model mạnh hơn.
+- **Model nhỏ chạy trên CPU.** `qwen2.5:3b` trả lời mỗi câu trong 20–90 giây và còn sai ở câu cần nối nhiều bảng (đoán ra cột không tồn tại). Hướng: model lớn hơn hoặc GPU; `config/config.yaml` có sẵn profile laptop GPU và Gemini.
+- **Guard bằng luật** chỉ nhận ra những mẫu câu đã viết, với tiếng Việt có dấu. Cách diễn đạt lạ có thể lọt; RLS vẫn chặn dữ liệu nhưng người dùng nhận câu trả lời thiếu thay vì lời từ chối. Hướng: thêm bước LLM phân loại khi dùng model mạnh hơn.
 - **Danh tính trong database** dựa vào việc validator chặn `set_config`. Hướng: ký biến phiên bằng HMAC và để policy kiểm tra chữ ký, để RLS đứng vững kể cả khi validator có lỗi.
 - **Toàn bộ schema nằm trong prompt**, phù hợp với 13 bảng. Với hàng trăm bảng cần chọn bảng bằng tìm kiếm ngữ nghĩa và một lớp định nghĩa sẵn các chỉ số nghiệp vụ.
 - **Bất biến xuyên bảng** (tổng tiền nộp không vượt số phải thu, vai trò khớp hồ sơ) đang do script seed bảo đảm; cần trigger nếu hệ thống cho phép ghi.
-- **Cổng API mở ra ngoài để kiểm thử.** Khi chạy bằng Docker, cổng 8020 cố ý mở ra mọi giao diện mạng để thử qua Swagger từ máy khác (vẫn cần JWT). Khi triển khai thật cần đóng lại (`API_BIND=127.0.0.1`) hoặc đặt sau reverse proxy có HTTPS.
+- **Cổng API mở để kiểm thử.** Docker cố ý mở cổng 8020 ra mọi mạng để thử Swagger từ máy khác (vẫn cần JWT); triển khai thật cần `API_BIND=127.0.0.1` hoặc reverse proxy có HTTPS.
 - **Đánh giá** mới có 24 câu và chạy tay. Hướng: mở rộng bộ câu hỏi và chạy tự động trong CI.
