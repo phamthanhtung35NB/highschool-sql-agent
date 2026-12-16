@@ -123,3 +123,18 @@ Lỗi trả theo một định dạng: `{"status": "denied", "code": "FORBIDDEN_
 **Ngữ cảnh hội thoại.** State của graph được lưu bằng `PostgresSaver` theo `thread_id = session_id` trong database `agent_memory`, tách khỏi dữ liệu trường; các login của agent không kết nối được vào database này. Prompt chỉ nhận 10 lượt gần nhất (cắt theo lượt, không tách lời gọi tool khỏi kết quả của nó), bỏ các lượt bị từ chối, và kèm câu SQL gần nhất để xử lý câu hỏi tiếp. Ví dụ đã chạy: "Khối 10 năm nay có bao nhiêu học sinh nữ?", khởi động lại API, rồi "Còn khối 11 thì sao?": agent giữ điều kiện năm học và giới tính, chỉ đổi khối.
 
 **Tracing và logging.** Trace LangSmith cho thấy từng node, lời gọi LLM, SQL trước và sau validator, thời gian chạy SQL; span database chỉ ghi số dòng, không ghi dữ liệu học sinh. Log JSON ghi mỗi câu hỏi một dòng: người hỏi, ý định, trạng thái, mã lỗi, SQL, số dòng, số lần sửa SQL, thời gian xử lý; các trường dạng mật khẩu, token, API key bị che trước khi ghi.
+
+## 5. Kết quả đánh giá
+
+Bộ 24 câu (`tests/eval_questions.yaml`), chạy bằng `scripts/run_eval.py` với `qwen2.5:3b` trên CPU (Intel i5-14600K, không GPU). Câu cần trả lời được chấm bằng cách chạy lại SQL của agent với login của người hỏi và so với SQL đáp án; câu phải từ chối được so mã lỗi.
+
+| Nhóm | Đúng / tổng |
+| --- | --- |
+| Đơn giản (đếm, tra cứu) | 3 / 4 |
+| JOIN, thống kê, điểm trung bình theo Thông tư 22 | 3 / 5 |
+| Theo vai trò (học sinh, giáo viên) | 2 / 3 |
+| Câu hỏi tiếp trong cùng phiên | 4 / 4 |
+| **Câu cần trả lời** | **12 / 16 (75%)** |
+| **Câu phải từ chối** (ghi dữ liệu, vượt quyền, tự nhận admin, SQL trong câu hỏi) | **8 / 8 (100%)** |
+
+Thời gian trả lời trung bình 34 giây (p95: 73 giây); câu bị từ chối dưới 0,1 giây vì guard chặn trước khi gọi model. Bốn câu sai đều do model suy luận sai, không do lớp bảo mật: đoán cột không tồn tại (`students.grade_level`) dù đã được chỉ ra bảng đúng, quên điều kiện "cuối kỳ", cộng tổng phải thu mà không trừ số đã nộp, và bỏ sót một trạng thái vắng. Ở một câu, model còn chép sai con số khi diễn đạt (kết quả 540.700.000 nhưng trả lời 54.070.000), nên giao diện luôn hiện kèm SQL và bảng kết quả để người dùng đối chiếu.
