@@ -141,7 +141,7 @@ Thời gian trả lời trung bình 34 giây (p95: 73 giây); câu bị từ ch�
 
 ## 6. Hạn chế và hướng cải thiện
 
-- **Model nhỏ chạy trên CPU.** `qwen2.5:3b` trả lời mỗi câu trong 20–90 giây và còn sai ở câu cần nối nhiều bảng (đoán ra cột không tồn tại). Hướng: model lớn hơn hoặc chạy GPU; Gemini đã cấu hình sẵn qua `LLM_PROVIDER`.
+- **Model nhỏ chạy trên CPU.** `qwen2.5:3b` trả lời mỗi câu trong 20–90 giây và còn sai ở câu cần nối nhiều bảng (đoán ra cột không tồn tại). Hướng: model lớn hơn hoặc chạy GPU; `config/config.yaml` đã có sẵn profile cho laptop GPU và Gemini, đổi mà không sửa code.
 - **Guard bằng luật** chỉ nhận ra những mẫu câu đã viết, với tiếng Việt có dấu. Cách diễn đạt lạ có thể lọt qua guard; RLS vẫn chặn dữ liệu, nhưng khi đó người dùng nhận câu trả lời thiếu thay vì lời từ chối. Hướng: thêm bước LLM phân loại phạm vi khi dùng model mạnh hơn.
 - **Danh tính trong database** dựa vào việc validator chặn `set_config`. Hướng: ký biến phiên bằng HMAC và để policy kiểm tra chữ ký, để RLS đứng vững kể cả khi validator có lỗi.
 - **Toàn bộ schema nằm trong prompt**, phù hợp với 13 bảng. Với hàng trăm bảng cần chọn bảng bằng tìm kiếm ngữ nghĩa và một lớp định nghĩa sẵn các chỉ số nghiệp vụ.

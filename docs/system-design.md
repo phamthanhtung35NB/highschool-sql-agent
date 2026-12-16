@@ -20,7 +20,7 @@ flowchart LR
 | --- | --- |
 | FastAPI | Xác thực, quản lý session, nhận câu hỏi và trả kết quả |
 | LangGraph agent | Điều phối các bước: nạp ngữ cảnh, kiểm tra quyền, gọi LLM và tool, trả lời |
-| LLM | Hiểu câu hỏi, chọn tool, sinh SQL, diễn đạt câu trả lời. Mặc định Ollama tự host (`qwen2.5:3b`); đổi nhà cung cấp hoặc model bằng biến môi trường `LLM_PROVIDER`, `OLLAMA_MODEL`, `GEMINI_MODEL` mà không sửa code |
+| LLM | Hiểu câu hỏi, chọn tool, sinh SQL, diễn đạt câu trả lời. Mặc định Ollama tự host (`qwen2.5:3b`); nhà cung cấp, máy chạy model, tên model và tham số chọn bằng profile trong `config/config.yaml` (mục 8), không sửa code |
 | SQL tools | Cho LLM xem schema và chạy truy vấn; mọi SQL đi qua validator |
 | `school` database | Dữ liệu trường học; agent chỉ có quyền đọc |
 | `agent_memory` database | Lịch sử hội thoại theo session; tách riêng để agent vẫn chỉ đọc trên `school` |
@@ -202,7 +202,7 @@ Câu hỏi tiếp ("Còn lớp 10A2?", "còn môn Văn thì sao?") không nêu l
 - Database `agent_memory` tách khỏi `school`, có login riêng `memory_owner` (tạo bởi `db/memory.sh`). Các login `agent_*` không có quyền `CONNECT` vào `agent_memory`, `memory_owner` không có quyền `CONNECT` vào `school`: kết nối mà agent dùng để chạy SQL vẫn chỉ đọc.
 - Bảng session do ứng dụng tạo khi khởi động (`CREATE TABLE IF NOT EXISTS`); bảng checkpoint do `PostgresSaver.setup()` tạo. Một connection pool dùng chung (`autocommit`, không prepared statement, dòng dạng dict, theo yêu cầu của `PostgresSaver`).
 - Mọi request kiểm tra người gọi sở hữu session trước khi nạp lịch sử; session không tồn tại và session của người khác trả cùng một lỗi `SESSION_NOT_OWNED`, nên không dò được id.
-- **Lịch sử đưa vào prompt**: chỉ 10 lượt gần nhất (`HISTORY_TURNS`), cắt theo lượt (mỗi lượt bắt đầu bằng câu hỏi của người dùng) nên không bao giờ tách rời lời gọi tool và kết quả của nó. **Các lượt bị từ chối được bỏ ra**: model nhỏ từng lẫn nội dung của yêu cầu bị từ chối (mã học sinh khác) vào câu trả lời sau. Checkpointer vẫn lưu đầy đủ, chỉ prompt bị cắt.
+- **Lịch sử đưa vào prompt**: chỉ 10 lượt gần nhất (`agent.history_turns` trong `config/config.yaml`), cắt theo lượt (mỗi lượt bắt đầu bằng câu hỏi của người dùng) nên không bao giờ tách rời lời gọi tool và kết quả của nó. **Các lượt bị từ chối được bỏ ra**: model nhỏ từng lẫn nội dung của yêu cầu bị từ chối (mã học sinh khác) vào câu trả lời sau. Checkpointer vẫn lưu đầy đủ, chỉ prompt bị cắt.
 - `last_sql` được đưa vào system prompt để xử lý câu hỏi tiếp.
 - Ví dụ đã chạy thật: "Khối 10 năm nay có bao nhiêu học sinh nữ?" → khởi động lại API → "Còn khối 11 thì sao?": agent giữ điều kiện năm học và giới tính, chỉ đổi khối.
 
@@ -253,7 +253,29 @@ Span `postgres` chỉ ghi tên cột, số dòng và cờ bị cắt, **không g
 - Session và lịch sử hội thoại lưu trong database `agent_memory` (mục 5), còn nguyên sau khi khởi động lại API.
 - Chạy: `uv run uvicorn app.api.main:app --port 8020`.
 
-## 8. Triển khai bằng Docker
+## 8. Cấu hình và triển khai
+
+### 8.1 Cấu hình
+
+| Nơi | Chứa | Ví dụ |
+| --- | --- | --- |
+| `config/config.yaml` | Mọi thứ **không bí mật**: profile LLM, giới hạn của agent, thời hạn token, log, bật/tắt tracing | `llm.profile`, `agent.max_rows`, `logging.level` |
+| `.env` | **Bí mật** và cổng: mật khẩu database, `JWT_SECRET`, `GOOGLE_API_KEY`, `LANGSMITH_API_KEY` | không đưa vào git, không vào image |
+| Biến môi trường | Ghi đè cả hai nguồn trên khi cần | `LLM_PROFILE=laptop-gpu` |
+
+Thứ tự ưu tiên: biến môi trường → `.env` → `config.yaml` → mặc định trong code (`app/config.py`). Biến rỗng được coi như không đặt.
+
+**Profile LLM.** Mỗi profile gồm `provider` (`ollama` hoặc `gemini`), `base_url` (máy chạy Ollama), `model` và `params`; `params` được truyền nguyên vẹn vào lớp chat model của LangChain (`temperature`, `num_ctx`, `top_p`, `top_k`, `num_predict`, `keep_alive`...). Có sẵn ba profile:
+
+| Profile | Chạy ở | Ghi chú |
+| --- | --- | --- |
+| `local-cpu` | Ollama trên máy chạy hệ thống, chỉ CPU | 20–90 giây mỗi câu |
+| `laptop-gpu` | Ollama trên laptop có GPU, qua Tailscale | `num_ctx` lớn hơn, giữ model trong bộ nhớ GPU (`keep_alive`) |
+| `gemini` | Google Gemini | Cần `uv sync --extra gemini` và `GOOGLE_API_KEY` |
+
+Đổi profile: sửa `llm.profile` hoặc đặt `LLM_PROFILE`; tên profile không có trong file thì ứng dụng báo lỗi kèm danh sách profile hợp lệ.
+
+### 8.2 Triển khai bằng Docker
 
 | Service | Image | Cổng trên máy | Vai trò |
 | --- | --- | --- | --- |
@@ -263,11 +285,12 @@ Span `postgres` chỉ ghi tên cột, số dòng và cờ bị cắt, **không g
 | `seed` | như `api`, profile `seed` | — | Chạy một lần để nạp dữ liệu mẫu |
 
 - Mỗi service chỉ nhận biến môi trường nó cần. `api` nhận mật khẩu của các login chỉ đọc, `auth_reader`, `memory_owner` và `JWT_SECRET`, **không** nhận mật khẩu owner; chỉ `seed` nhận mật khẩu owner. File `.env` không nằm trong image (`.dockerignore`).
-- `api` kết nối database qua mạng nội bộ của Compose (`db:5432`) và gọi Ollama trên máy host qua `host.docker.internal` (`OLLAMA_DOCKER_URL`). Model không đóng gói vào image: chạy trên host để dùng chung giữa các lần khởi động và dễ đổi model.
+- `api` kết nối database qua mạng nội bộ của Compose (`db:5432`). Thư mục `config/` được mount chỉ đọc: sửa `config.yaml` rồi `docker compose restart api`, không cần build lại. Profile trỏ tới `localhost` được hiểu là máy host (`LLM_LOCALHOST_ALIAS=host.docker.internal`), nên cùng một file dùng được cả khi chạy trực tiếp lẫn trong container. Model không đóng gói vào image: chạy trên máy host hoặc laptop GPU để dễ đổi model.
 - Các cổng chỉ mở trên `127.0.0.1`.
 
 ```bash
 docker compose up -d --build                  # db, api, web
+LLM_PROFILE=laptop-gpu docker compose up -d api   # đổi profile LLM cho container
 docker compose --profile seed run --rm seed   # nạp dữ liệu mẫu (lần đầu)
 docker compose logs -f api                    # log JSON của từng câu hỏi
 ```
@@ -275,7 +298,8 @@ docker compose logs -f api                    # log JSON của từng câu hỏi
 ## 9. Cấu trúc mã nguồn
 
 ```text
-docker-compose.yml
+docker-compose.yml, Dockerfile
+config/config.yaml      # profile LLM và cấu hình không bí mật
 .env.example
 pyproject.toml, uv.lock
 db/
