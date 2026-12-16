@@ -738,6 +738,10 @@ button.bubble--question {
   margin: 0;
 }
 
+.trace-detail dl > div {
+  display: contents;
+}
+
 .trace-detail dt {
   color: var(--ink-soft);
 }
