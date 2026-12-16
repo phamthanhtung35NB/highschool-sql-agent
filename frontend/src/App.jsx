@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 
 import { useAuth } from '@/context/AuthContext';
 import LoginPage from '@/features/auth/LoginPage';
+import ChatPage from '@/features/chat/ChatPage';
 
 function RequireAuth({ children }) {
   const { user, loading } = useAuth();
@@ -18,7 +19,7 @@ export default function App() {
         path="/"
         element={
           <RequireAuth>
-            <p className="center muted">Đăng nhập thành công.</p>
+            <ChatPage />
           </RequireAuth>
         }
       />
