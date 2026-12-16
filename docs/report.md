@@ -146,4 +146,5 @@ Thời gian trả lời trung bình 34 giây (p95: 73 giây); câu bị từ ch�
 - **Danh tính trong database** dựa vào việc validator chặn `set_config`. Hướng: ký biến phiên bằng HMAC và để policy kiểm tra chữ ký, để RLS đứng vững kể cả khi validator có lỗi.
 - **Toàn bộ schema nằm trong prompt**, phù hợp với 13 bảng. Với hàng trăm bảng cần chọn bảng bằng tìm kiếm ngữ nghĩa và một lớp định nghĩa sẵn các chỉ số nghiệp vụ.
 - **Bất biến xuyên bảng** (tổng tiền nộp không vượt số phải thu, vai trò khớp hồ sơ) đang do script seed bảo đảm; cần trigger nếu hệ thống cho phép ghi.
+- **Cổng API mở ra ngoài để kiểm thử.** Khi chạy bằng Docker, cổng 8020 cố ý mở ra mọi giao diện mạng để thử qua Swagger từ máy khác (vẫn cần JWT). Khi triển khai thật cần đóng lại (`API_BIND=127.0.0.1`) hoặc đặt sau reverse proxy có HTTPS.
 - **Đánh giá** mới có 24 câu và chạy tay. Hướng: mở rộng bộ câu hỏi và chạy tự động trong CI.

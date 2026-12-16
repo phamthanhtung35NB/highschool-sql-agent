@@ -286,7 +286,7 @@ Thứ tự ưu tiên: biến môi trường → `.env` → `config.yaml` → m�
 
 - Mỗi service chỉ nhận biến môi trường nó cần. `api` nhận mật khẩu của các login chỉ đọc, `auth_reader`, `memory_owner` và `JWT_SECRET`, **không** nhận mật khẩu owner; chỉ `seed` nhận mật khẩu owner. File `.env` không nằm trong image (`.dockerignore`).
 - `api` kết nối database qua mạng nội bộ của Compose (`db:5432`). Thư mục `config/` được mount chỉ đọc: sửa `config.yaml` rồi `docker compose restart api`, không cần build lại. Profile trỏ tới `localhost` được hiểu là máy host (`LLM_LOCALHOST_ALIAS=host.docker.internal`), nên cùng một file dùng được cả khi chạy trực tiếp lẫn trong container. Model không đóng gói vào image: chạy trên máy host hoặc laptop GPU để dễ đổi model.
-- Các cổng chỉ mở trên `127.0.0.1`.
+- `db` và `web` chỉ mở trên `127.0.0.1`. Cổng API (`8020`) **cố ý mở ra mọi giao diện mạng** (`API_BIND=0.0.0.0`) để thử trực tiếp từ máy khác qua Swagger (`/docs`) trong giai đoạn kiểm thử; mọi endpoint trừ `/health` và `/auth/login` vẫn yêu cầu JWT. Khi không cần, đặt `API_BIND=127.0.0.1`; khi triển khai thật nên đặt API sau reverse proxy có HTTPS.
 
 ```bash
 docker compose up -d --build                  # db, api, web

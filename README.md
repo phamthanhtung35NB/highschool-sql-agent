@@ -135,7 +135,7 @@ docker compose up -d --build                  # database, API (cổng 8020), gia
 docker compose --profile seed run --rm seed   # nạp dữ liệu mẫu, chỉ lần đầu
 ```
 
-Mở `http://localhost:8030`, chọn một tài khoản demo. Container API đọc `config/config.yaml` (mount từ máy, sửa xong `docker compose restart api`); profile trỏ tới `localhost` nghĩa là Ollama trên máy host. Xem log từng câu hỏi: `docker compose logs -f api`.
+Mở `http://localhost:8030`, chọn một tài khoản demo. API mở ra ngoài có chủ ý để kiểm thử: từ máy khác vào `http://<địa-chỉ-máy>:8020/docs` (Swagger); đóng lại bằng `API_BIND=127.0.0.1` trong `.env`. Container API đọc `config/config.yaml` (mount từ máy, sửa xong `docker compose restart api`); profile trỏ tới `localhost` nghĩa là Ollama trên máy host. Xem log từng câu hỏi: `docker compose logs -f api`.
 
 ### Cách dùng khác
 
