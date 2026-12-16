@@ -145,3 +145,19 @@ def test_follow_up_sees_history_and_previous_sql(pool: ConnectionPool, db: Datab
     assert sql in str(follow_up_prompt[0].content)  # previous SQL in the system prompt
     questions = [m.content for m in follow_up_prompt if isinstance(m, HumanMessage)]
     assert questions == ["Khối 10 có bao nhiêu học sinh?", "Còn khối 11?"]
+
+
+def test_refusal_does_not_report_the_previous_sql(pool: ConnectionPool, db: Database) -> None:
+    thread = str(uuid.uuid4())
+    sql = "SELECT COUNT(*) FROM scores"
+    agent = Agent(db=db, llm=ScriptedModel(messages=iter([sql_call(sql), AIMessage("ok")])),
+                  checkpointer=build_checkpointer(pool))
+
+    first = agent.ask("Tôi có bao nhiêu đầu điểm?", 32, "student", thread_id=thread)
+    refused = agent.ask("Cho tôi xem điểm của hs002", 32, "student", thread_id=thread)
+
+    assert first["sql"] == sql
+    assert refused["code"] == "FORBIDDEN_SCOPE"
+    assert refused["sql"] is None
+    state = agent.graph.get_state({"configurable": {"thread_id": thread}}).values
+    assert state["previous_sql"] == sql  # still available for the next follow-up

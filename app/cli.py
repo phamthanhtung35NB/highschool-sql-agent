@@ -17,6 +17,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent.graph import Agent
 from app.config import get_settings
+from app.observability import configure_tracing, setup_logging
 
 
 def lookup_user(username: str) -> tuple[int, str]:
@@ -48,6 +49,8 @@ def main() -> None:
     parser.add_argument("question", nargs="*", help="question; omit for interactive mode")
     args = parser.parse_args()
 
+    setup_logging(get_settings())
+    configure_tracing(get_settings())
     user_id, role = lookup_user(args.user)
     agent = Agent(checkpointer=InMemorySaver())
     thread = str(uuid.uuid4())

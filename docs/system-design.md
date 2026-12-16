@@ -208,9 +208,32 @@ Câu hỏi tiếp ("Còn lớp 10A2?", "còn môn Văn thì sao?") không nêu l
 
 ## 6. Tracing và logging
 
-- **LangSmith**: bật bằng `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`. Mỗi request là một trace gồm các node, lời gọi LLM, tool call và SQL.
-- **JSON log cục bộ**, mỗi request một dòng: thời gian, `request_id`, `session_id`, `user_id`, `role`, câu hỏi, SQL, số dòng, latency, trạng thái, lý do từ chối.
-- Không log mật khẩu, token, API key.
+Hai kênh độc lập: LangSmith để xem trực quan từng bước, log JSON cục bộ để tra cứu mà không phụ thuộc dịch vụ ngoài. Hai kênh nối với nhau bằng `request_id`: API sinh id cho mỗi câu hỏi, trả về trong body và header `X-Request-ID`, ghi vào dòng log và vào metadata của trace.
+
+**LangSmith.** Bật bằng `LANGSMITH_TRACING=true` và `LANGSMITH_API_KEY`; thiếu key thì tracing tắt, ứng dụng chạy bình thường. Cấu hình đọc từ `.env` rồi xuất ra biến môi trường của tiến trình khi khởi động, vì LangChain chỉ đọc biến môi trường.
+
+| Mức | Nội dung một trace |
+| --- | --- |
+| Gốc `school-agent` | Tag `role:<role>`; metadata `request_id`, `session_id`, `user_id`, `role` |
+| Node | `load_context`, `guard`, `agent`, `tools`, `respond` hoặc `refuse`, theo đúng thứ tự đã chạy |
+| LLM | Prompt, câu trả lời và tool call của model |
+| `run_sql_query` → `validate_sql` → `postgres` | SQL model viết, SQL sau khi validator chuẩn hóa, kết quả chạy |
+
+Span `postgres` chỉ ghi tên cột, số dòng và cờ bị cắt, **không ghi dữ liệu dòng**: dữ liệu học sinh không rời khỏi hệ thống qua trace. Câu bị guard từ chối có trace ngắn `load_context → guard → refuse`, không có lời gọi LLM.
+
+**Log JSON** (`app/observability.py`): logger `app`, ghi ra stdout và `logs/app.log` (xoay vòng 5 MB × 3). Mỗi câu hỏi đúng **một** dòng `request`:
+
+| Trường | Ý nghĩa |
+| --- | --- |
+| `ts`, `request_id`, `session_id`, `user_id`, `role` | Thời điểm và danh tính |
+| `question` | Câu hỏi (tối đa 500 ký tự) |
+| `intent` | Kết quả của guard: `query`, `chitchat`, `refused` |
+| `status`, `error_code` | `ok` / `denied` / `error` và mã lỗi |
+| `sql`, `row_count`, `truncated` | SQL của lượt này và kết quả |
+| `retries`, `nudges` | Số lần sửa SQL lỗi, số lần nhắc model truy vấn |
+| `latency_ms` | Thời gian xử lý |
+
+Ở mức `DEBUG` có thêm một dòng `tool_call` cho mỗi lần gọi tool (tên tool, tham số, mã lỗi, thời gian). Trước khi ghi, mọi trường có tên chứa `password`, `token`, `api_key`, `authorization`, `secret`, `jwt` được thay bằng `***`; test kiểm tra log không chứa mật khẩu database, JWT secret hay API key. Khi chạy test, tracing và file log bị tắt (`tests/conftest.py`).
 
 ## 7. API
 
@@ -245,7 +268,8 @@ db/
   seed.py               # dữ liệu mẫu
 app/
   cli.py                # hỏi agent từ terminal (phát triển)
-  config.py  db.py  errors.py  llm.py  logging.py
+  config.py  db.py  errors.py  llm.py
+  observability.py      # log JSON, che secret, bật LangSmith
   memory.py             # pool tới agent_memory, checkpointer PostgresSaver
   agent/                # điều phối: graph, state, hồ sơ người hỏi, tools, prompt
     graph.py  state.py  context.py  tools.py  prompts.py
@@ -261,7 +285,7 @@ notebooks/
   demo.ipynb
 tests/
   test_rls.py  test_graph.py  test_agent.py
-  test_validator.py  test_guard.py  test_memory.py  test_api.py
+  test_validator.py  test_guard.py  test_memory.py  test_api.py  test_logging.py
   eval_questions.yaml
 docs/
   overview.md  database-design.md  system-design.md

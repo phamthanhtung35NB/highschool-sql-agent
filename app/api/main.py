@@ -12,12 +12,13 @@ from __future__ import annotations
 import logging
 import re
 import time
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -29,6 +30,7 @@ from app.api.sessions import SessionStore
 from app.config import get_settings
 from app.errors import AgentError
 from app.memory import build_checkpointer, open_memory_pool
+from app.observability import configure_tracing, setup_logging
 
 log = logging.getLogger("app.api")
 
@@ -48,8 +50,12 @@ class SessionInfo(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    setup_logging(settings)
+    tracing = configure_tracing(settings)
+    log.info("api starting", extra={"fields": {"langsmith_tracing": tracing}})
     # Graph state and sessions persist in the agent_memory database.
-    pool = open_memory_pool(get_settings())
+    pool = open_memory_pool(settings)
     sessions = SessionStore(pool)
     sessions.setup()
     app.state.agent = Agent(checkpointer=build_checkpointer(pool))
@@ -151,18 +157,27 @@ def session_messages(session_id: str, user: User, store: Sessions) -> list[dict]
     return store.messages(store.owned(session_id, user.user_id))
 
 @app.post("/chat")
-def chat(body: ChatRequest, user: User, agent: AgentDep, store: Sessions) -> dict[str, Any]:
+def chat(
+    body: ChatRequest, response: Response, user: User, agent: AgentDep, store: Sessions
+) -> dict[str, Any]:
     session = store.owned(body.session_id, user.user_id)
+    request_id = uuid.uuid4().hex  # ties the response to its log line and LangSmith trace
+    response.headers["X-Request-ID"] = request_id
     started = time.perf_counter()
     try:
-        result = agent.ask(body.message, user.user_id, user.role, thread_id=session.id)
-    except Exception:  # model server down, database unreachable...
-        log.exception("chat failed")
+        result = agent.ask(
+            body.message, user.user_id, user.role, thread_id=session.id, request_id=request_id
+        )
+    except Exception:  # model server down, database unreachable: already logged by the agent
         result = {
             "status": "error",
             "code": "INTERNAL",
             "message": "Hệ thống đang gặp sự cố, bạn thử lại sau nhé.",
         }
-    result = {**result, "latency_ms": round((time.perf_counter() - started) * 1000)}
+    result = {
+        **result,
+        "request_id": request_id,
+        "latency_ms": round((time.perf_counter() - started) * 1000),
+    }
     store.record(session, body.message, result)
     return result

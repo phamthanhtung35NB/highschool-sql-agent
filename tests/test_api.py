@@ -26,7 +26,9 @@ def client() -> Iterator[TestClient]:
         with TestClient(app) as test_client:
             calls: list[tuple] = []
 
-            def fake_ask(question: str, user_id: int, role: str, thread_id: str) -> dict:
+            def fake_ask(
+                question: str, user_id: int, role: str, thread_id: str, request_id: str = ""
+            ) -> dict:
                 calls.append((question, user_id, role, thread_id))
                 return {"status": "ok", "answer": f"echo: {question}", "sql": None,
                         "row_count": None, "preview": None}
@@ -72,6 +74,7 @@ def test_role_comes_from_the_token_not_the_body(client: TestClient) -> None:
     _, user_id, role, thread_id = client.calls[-1]  # type: ignore[attr-defined]
     assert (user_id, role, thread_id) == (32, "student", session)
     assert "latency_ms" in response.json()
+    assert response.json()["request_id"] == response.headers["X-Request-ID"]
 
 def test_sessions_are_private(client: TestClient) -> None:
     owner, other = token_for(client, "hs001"), token_for(client, "hs002")

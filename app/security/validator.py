@@ -17,6 +17,7 @@ import logging
 import re
 
 import sqlglot
+from langsmith import traceable
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
@@ -133,6 +134,7 @@ def _enforce_limit(tree: exp.Expression) -> None:
         return
     tree.set("limit", exp.Limit(expression=exp.Literal.number(MAX_ROWS)))
 
+@traceable(run_type="parser", name="validate_sql")
 def validate_sql(sql: str, role: Role) -> str:
     """Return the SQL to run (normalised, with a LIMIT) or raise AgentError."""
     if role not in ROLE_TABLES:
