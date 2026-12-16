@@ -15,7 +15,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 
 from app.agent.context import load_profile
 from app.agent.graph import Agent
+from app.agent.models import Profile
 from app.api.auth import User, authenticate, create_token
 from app.api.schemas import (
     NOT_OWNED,
@@ -151,16 +152,16 @@ def login(body: LoginRequest) -> LoginResponse:
 
 _ID_NOTE = re.compile(r"\s*\(classes\.id = \d+\)")
 
-def _scope_summary(role: str, profile: dict[str, Any]) -> str:
+def _scope_summary(role: str, profile: Profile) -> str:
     """What the caller may see, in plain words for the UI header."""
     if role == "admin":
         return "Toàn bộ dữ liệu của trường."
     if role == "student":
-        class_name = profile.get("class_name")
+        class_name = profile.class_name
         where = f" (lớp {class_name})" if class_name else ""
         return f"Chỉ dữ liệu của chính bạn{where}: điểm, chuyên cần, khoản thu."
-    homeroom = ", ".join(_ID_NOTE.sub("", c) for c in profile.get("homeroom", [])) or "không"
-    teaching = ", ".join(_ID_NOTE.sub("", c) for c in profile.get("teaching", [])) or "không"
+    homeroom = ", ".join(_ID_NOTE.sub("", c) for c in profile.homeroom) or "không"
+    teaching = ", ".join(_ID_NOTE.sub("", c) for c in profile.teaching) or "không"
     return (
         f"Chủ nhiệm: {homeroom}. Đang dạy: {teaching}. "
         "Xem điểm lớp mình dạy, chuyên cần lớp chủ nhiệm; không xem khoản thu."
@@ -174,17 +175,17 @@ def _scope_summary(role: str, profile: dict[str, Any]) -> str:
 )
 def me(user: User, agent: AgentDep) -> MeResponse:
     profile = load_profile(agent.db, user.role, user.user_id)
-    return MeResponse(**{
-        "username": user.username,
-        "role": user.role,
-        "name": profile.get("name") or "Ban giám hiệu",
-        "class_name": profile.get("class_name"),
-        "homeroom": [_ID_NOTE.sub("", c) for c in profile.get("homeroom", [])],
-        "teaching": [_ID_NOTE.sub("", c) for c in profile.get("teaching", [])],
-        "scope": _scope_summary(user.role, profile),
-        "school_year": profile.get("school_year"),
-        "semester": profile.get("semester"),
-    })
+    return MeResponse(
+        username=user.username,
+        role=user.role,
+        name=profile.name or "Ban giám hiệu",
+        class_name=profile.class_name,
+        homeroom=[_ID_NOTE.sub("", c) for c in profile.homeroom],
+        teaching=[_ID_NOTE.sub("", c) for c in profile.teaching],
+        scope=_scope_summary(user.role, profile),
+        school_year=profile.school_year,
+        semester=profile.semester,
+    )
 
 @app.post(
     "/sessions",

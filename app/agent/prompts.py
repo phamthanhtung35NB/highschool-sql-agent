@@ -8,7 +8,7 @@ exact questions used for evaluation.
 
 from __future__ import annotations
 
-from typing import Any
+from app.agent.models import Profile
 
 SYSTEM_TEMPLATE = """\
 Bạn là trợ lý tra cứu dữ liệu của một trường THPT, dùng database PostgreSQL.
@@ -135,19 +135,19 @@ NUDGE_AFTER_ERROR = (
     "Đừng giải thích. Chỉ dùng các cột có trong danh sách bảng, sửa SQL rồi gọi lại run_sql_query."
 )
 
-def build_system_prompt(profile: dict[str, Any], schema: str, last_sql: str | None) -> str:
+def build_system_prompt(profile: Profile, schema: str, last_sql: str | None) -> str:
     follow_up = FOLLOW_UP_TEMPLATE.format(last_sql=last_sql) if last_sql else ""
     return SYSTEM_TEMPLATE.format(
-        who=profile["who"],
-        today=profile["today"],
-        semester=profile["semester"],
-        school_year=profile["school_year"],
-        previous_school_year=profile["previous_school_year"],
-        semester_lines=profile.get("semester_lines", ""),
-        current_semester_id=profile.get("current_semester_id"),
-        current_start=profile.get("current_start", ""),
-        current_end=profile.get("current_end", ""),
-        previous_year_term2_id=profile.get("previous_year_term2_id"),
+        who=profile.who,
+        today=profile.today,
+        semester=profile.semester,
+        school_year=profile.school_year,
+        previous_school_year=profile.previous_school_year,
+        semester_lines=profile.semester_lines,
+        current_semester_id=profile.current_semester_id,
+        current_start=profile.current_start,
+        current_end=profile.current_end,
+        previous_year_term2_id=profile.previous_year_term2_id,
         schema=schema,
         follow_up=follow_up,
     )
