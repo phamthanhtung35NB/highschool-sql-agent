@@ -27,6 +27,7 @@ from app.agent.models import AgentResult, Profile
 from app.agent.prompts import NUDGE_AFTER_ERROR, NUDGE_NO_QUERY, build_system_prompt
 from app.agent.state import AgentState
 from app.agent.tools import SchemaCatalog, identity, make_tools
+from app.agent.trace import EVENT_GUARD, EVENT_NUDGE, TraceRecorder, emit
 from app.config import Settings, get_settings
 from app.db import Database
 from app.errors import AgentError, ErrorCode
@@ -85,12 +86,21 @@ class Agent:
             "result": None,
         }
 
-    def guard(self, state: AgentState) -> dict[str, Any]:
+    def guard(self, state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+        started = time.perf_counter()
         humans = [m for m in state["messages"] if isinstance(m, HumanMessage)]
         question = str(humans[-1].content) if humans else ""
         previous = str(humans[-2].content) if len(humans) > 1 else ""
         profile = Profile.model_validate(state["profile"])
         decision = check_request(question, state["role"], profile, previous)
+        event: dict[str, Any] = {
+            "ms": round((time.perf_counter() - started) * 1000),
+            "intent": "refused" if decision.error else decision.intent,
+            "rule": decision.rule,
+        }
+        if decision.error is not None:
+            event.update(denied=str(decision.error.code), message=decision.error.message)
+        emit(EVENT_GUARD, event, config)
         if decision.error is not None:
             return {"intent": "refused", "error": decision.error.to_dict()}
         return {"intent": decision.intent}
@@ -108,6 +118,8 @@ class Agent:
         if nudge is None:
             return {"messages": [reply]}
         # Ask once more; the rejected reply and the reminder are not kept in history.
+        reason = "no_query" if nudge == NUDGE_NO_QUERY else "sql_error"
+        emit(EVENT_NUDGE, {"reason": reason}, config)
         retry = self.llm.invoke([*history, reply, HumanMessage(nudge)], config)
         return {"messages": [retry], "nudge_count": state.get("nudge_count", 0) + 1}
 
@@ -270,7 +282,9 @@ class Agent:
     ) -> AgentResult:
         """Answer one question and write one summary log line for it."""
         request_id = request_id or uuid.uuid4().hex
+        recorder = TraceRecorder()
         config: RunnableConfig = {
+            "callbacks": [recorder],
             "configurable": {"user_id": user_id, "role": role, "thread_id": thread_id},
             "recursion_limit": 25,
             # LangSmith: one named trace per question, filterable by role and session.
@@ -300,6 +314,7 @@ class Agent:
             log_request(summary)
             raise
         result = AgentResult.model_validate(state["result"])
+        result.trace = recorder.trace(self.settings.llm_label())
         preview = state.get("last_preview") or {}
         summary.update(
             intent=state.get("intent"),
@@ -310,6 +325,9 @@ class Agent:
             truncated=preview.get("truncated"),
             retries=state.get("retry_count", 0),
             nudges=state.get("nudge_count", 0),
+            llm_calls=result.trace.llm_calls,
+            llm_ms=result.trace.llm_ms,
+            db_ms=result.trace.db_ms,
             latency_ms=round((time.perf_counter() - started) * 1000),
         )
         log_request(summary)

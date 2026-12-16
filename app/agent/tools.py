@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, tool
 
+from app.agent.trace import EVENT_DB, EVENT_VALIDATOR, emit
 from app.config import Role
 from app.db import Database
 from app.errors import AgentError, ErrorCode
@@ -189,6 +191,12 @@ def with_column_hint(exc: AgentError, sql: str, table_lines: dict[str, str]) -> 
         return exc
     return AgentError(exc.code, exc.message, "\n".join([exc.detail or "", *hint]))
 
+def _elapsed(started: float) -> int:
+    return round((time.perf_counter() - started) * 1000)
+
+def _failure(exc: AgentError, started: float, **detail: Any) -> dict[str, Any]:
+    return {"ms": _elapsed(started), "error": str(exc.code), "detail": exc.detail, **detail}
+
 def make_tools(db: Database, catalog: SchemaCatalog) -> list[BaseTool]:
     @tool
     def list_tables(config: RunnableConfig) -> str:
@@ -210,10 +218,29 @@ def make_tools(db: Database, catalog: SchemaCatalog) -> list[BaseTool]:
         Câu SQL được kiểm tra bởi validator trước khi chạy; không có đường nào khác.
         """
         role, user_id = identity(config)
+        started = time.perf_counter()
         try:
-            result = db.run_readonly(role, user_id, validate_sql(sql, role))
+            safe_sql = validate_sql(sql, role)
         except AgentError as exc:
+            emit(EVENT_VALIDATOR, _failure(exc, started, sql=sql), config)
             raise with_column_hint(exc, sql, catalog.table_lines(role, user_id)) from exc
+        emit(EVENT_VALIDATOR, {"ms": _elapsed(started), "sql": safe_sql}, config)
+        started = time.perf_counter()
+        try:
+            result = db.run_readonly(role, user_id, safe_sql)
+        except AgentError as exc:
+            emit(EVENT_DB, _failure(exc, started), config)
+            raise with_column_hint(exc, sql, catalog.table_lines(role, user_id)) from exc
+        emit(
+            EVENT_DB,
+            {
+                "ms": _elapsed(started),
+                "rows": len(result.rows),
+                "columns": len(result.columns),
+                "truncated": result.truncated,
+            },
+            config,
+        )
         payload: dict[str, Any] = result.to_dict()
         return json.dumps(payload, ensure_ascii=False, default=str)
 

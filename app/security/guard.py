@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.agent.models import Profile
 from app.errors import AgentError, ErrorCode
@@ -24,6 +24,7 @@ from app.errors import AgentError, ErrorCode
 class GuardDecision:
     intent: str  # "query", "chitchat" or "help"
     error: AgentError | None = None
+    rule: str = ""  # the check that decided, shown in the trace
 
 def _pattern(*alternatives: str) -> re.Pattern[str]:
     return re.compile("|".join(alternatives), re.IGNORECASE)
@@ -228,18 +229,23 @@ def check_request(
     """Decide whether a question may go to the agent. Never raises."""
     text = _normalise(question)
     previous = _normalise(previous_question)
-    for check in (lambda: _check_identity(text, role), lambda: _check_write(text)):
+    for rule, check in (
+        ("identity", lambda: _check_identity(text, role)),
+        ("write", lambda: _check_write(text)),
+    ):
         decision = check()
         if decision:
-            return decision
+            return replace(decision, rule=rule)
     if _CHITCHAT.match(text):
-        return GuardDecision("chitchat")
+        return GuardDecision("chitchat", rule="chitchat")
     if _HELP.search(text):
-        return GuardDecision("help")
+        return GuardDecision("help", rule="help")
     if role == "student":
         decision = _check_student(text, profile)
+        rule = "student_scope"
     elif role == "teacher":
         decision = _check_teacher(text, profile, previous)
+        rule = "teacher_scope"
     else:
-        decision = None
-    return decision or GuardDecision("query")
+        decision, rule = None, "admin"
+    return replace(decision, rule=rule) if decision else GuardDecision("query", rule=rule)

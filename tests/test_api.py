@@ -12,7 +12,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from app.agent.models import AgentResult
+from app.agent.models import AgentResult, TurnTrace
 from app.api.main import app
 from app.config import get_settings
 
@@ -31,7 +31,8 @@ def client() -> Iterator[TestClient]:
                 question: str, user_id: int, role: str, thread_id: str, request_id: str = ""
             ) -> AgentResult:
                 calls.append((question, user_id, role, thread_id))
-                return AgentResult(status="ok", answer=f"echo: {question}")
+                trace = TurnTrace(model="fake", total_ms=5, path=["load_context", "respond"])
+                return AgentResult(status="ok", answer=f"echo: {question}", trace=trace)
 
             test_client.app.state.agent.ask = fake_ask
             test_client.calls = calls  # type: ignore[attr-defined]
@@ -94,6 +95,7 @@ def test_history_is_kept_per_session(client: TestClient) -> None:
 
     messages = client.get(f"/sessions/{session}/messages", headers=headers).json()
     assert [m["question"] for m in messages] == ["câu 1", "câu 2"]
+    assert messages[0]["result"]["trace"]["path"] == ["load_context", "respond"]
     listed = next(s for s in client.get("/sessions", headers=headers).json()
                   if s["session_id"] == session)
     assert listed["title"] == "câu 1" and listed["message_count"] == 2

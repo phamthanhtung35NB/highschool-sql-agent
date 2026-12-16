@@ -57,7 +57,8 @@ def test_answers_after_running_sql(db: Database) -> None:
 
     result = agent.ask("Trường có bao nhiêu học sinh?", ADMIN_UID, "admin")
 
-    assert result == AgentResult(
+    assert result.trace is not None
+    assert result.model_copy(update={"trace": None}) == AgentResult(
         status="ok",
         answer="Trường có 560 học sinh.",
         sql=sql,
@@ -239,3 +240,54 @@ def test_help_is_answered_per_role_without_llm(
 
     assert result.status == "ok" and result.sql is None
     assert expected in (result.answer or "")
+
+
+def test_trace_follows_the_run(db: Database) -> None:
+    agent = make_agent(
+        db,
+        sql_call("SELECT nope FROM students"),
+        sql_call("SELECT COUNT(*) FROM students", "c2"),
+        AIMessage("Trường có 560 học sinh."),
+    )
+
+    trace = agent.ask("Trường có bao nhiêu học sinh?", ADMIN_UID, "admin").trace
+
+    assert trace is not None
+    assert trace.path == [
+        "load_context", "guard", "agent", "tools", "agent", "tools", "agent", "respond"
+    ]
+    assert (trace.llm_calls, trace.sql_runs, trace.sql_errors) == (3, 2, 1)
+    kinds = [s.kind for s in trace.steps]
+    assert kinds.count("validator") == 2 and kinds.count("db") == 2
+    for step in trace.steps:
+        if step.kind in ("validator", "db"):
+            parent = trace.steps[step.parent]  # type: ignore[index]
+            assert parent.kind == "tool" and parent.name == "run_sql_query"
+        if step.parent is not None:
+            assert trace.steps[step.parent].start_ms <= step.start_ms
+    failed = next(s for s in trace.steps if s.kind == "db" and s.status == "error")
+    assert failed.detail["error"] == "INVALID_SQL"
+    guard = next(s for s in trace.steps if s.kind == "guard")
+    assert guard.detail == {"intent": "query", "rule": "admin"}
+
+def test_trace_keeps_no_result_rows_or_prompt(db: Database) -> None:
+    agent = make_agent(db, sql_call("SELECT full_name FROM students ORDER BY id"), AIMessage("ok"))
+
+    trace = agent.ask("Danh sách học sinh", ADMIN_UID, "admin").trace
+
+    assert trace is not None
+    first_name = db.run_readonly("admin", ADMIN_UID, "SELECT full_name FROM students ORDER BY id")
+    text = trace.model_dump_json()
+    assert first_name.rows[0][0] not in text
+    assert "QUY TẮC QUAN TRỌNG NHẤT" not in text  # system prompt
+    assert next(s for s in trace.steps if s.kind == "db").detail["rows"] == 100
+
+def test_refusal_trace_has_no_llm_call(db: Database) -> None:
+    agent = make_agent(db)
+
+    trace = agent.ask("Xóa điểm của hs002", user_id=32, role="student").trace
+
+    assert trace is not None
+    assert trace.path == ["load_context", "guard", "refuse"] and trace.llm_calls == 0
+    guard = next(s for s in trace.steps if s.kind == "guard")
+    assert guard.detail["denied"] == "FORBIDDEN_WRITE" and guard.detail["rule"] == "write"
