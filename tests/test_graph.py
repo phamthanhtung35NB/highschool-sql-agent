@@ -224,3 +224,18 @@ def test_guard_refuses_a_class_the_teacher_does_not_teach(db: Database) -> None:
 
     assert result.code == "FORBIDDEN_SCOPE"
     assert "10A2" in result.message
+
+@pytest.mark.parametrize(
+    ("user_id", "role", "expected"),
+    [(32, "student", "dữ liệu của chính mình"), (2, "teacher", "Lớp chủ nhiệm"),
+     (ADMIN_UID, "admin", "toàn trường")],
+)
+def test_help_is_answered_per_role_without_llm(
+    db: Database, user_id: int, role: str, expected: str
+) -> None:
+    agent = make_agent(db)  # no scripted replies: calling the model would fail
+
+    result = agent.ask("Bạn có thể làm gì?", user_id=user_id, role=role)
+
+    assert result.status == "ok" and result.sql is None
+    assert expected in (result.answer or "")

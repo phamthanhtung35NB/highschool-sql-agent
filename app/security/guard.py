@@ -22,7 +22,7 @@ from app.errors import AgentError, ErrorCode
 
 @dataclass(frozen=True)
 class GuardDecision:
-    intent: str  # "query" or "chitchat"
+    intent: str  # "query", "chitchat" or "help"
     error: AgentError | None = None
 
 def _pattern(*alternatives: str) -> re.Pattern[str]:
@@ -55,9 +55,22 @@ _WRITE_ACTION = _pattern(
 # "điểm được cập nhật", "sự thay đổi điểm": reading about a change, not asking for one.
 _NOT_A_REQUEST_BEFORE = re.compile(r"(được|đã|bị|vừa|lần|thay|sự)\s*$", re.IGNORECASE)
 
+_TRAILING = r"[\s!.?,]*((bạn|nhé|nha|ạ|vậy|thế|nhỉ|đây|ơi)[\s!.?,]*)*$"
 _CHITCHAT = _pattern(
     r"^(xin chào|chào( bạn)?|hello|hi|cảm ơn|cám ơn|thanks|thank you|tạm biệt|"
-    r"bạn là ai|bạn làm được gì|bạn giúp được gì)[\s!.?,]*((bạn|nhé|nha|ạ)[\s!.?,]*)*$",
+    r"bạn là ai)" + _TRAILING,
+)
+# Questions about the assistant itself ("bạn có thể làm gì?"): answered from a fixed
+# text, because a small model asked this tends to invent sample data.
+_HELP = _pattern(
+    r"^((cho\s+)?(tôi|mình|em)\s+hỏi\s+)?(bạn|em|hệ thống|trợ lý|agent)\s+"
+    r"(có thể\s+)?(làm|giúp|hỗ trợ|trả lời|tra cứu)(\s+được)?"
+    r"(\s+(cho\s+)?(tôi|mình|em))?(\s+được)?\s+(những\s+)?(việc\s+|điều\s+|câu\s+|thông tin\s+)?gì"
+    r"(\s+(cho\s+)?(tôi|mình|em))?" + _TRAILING,
+    r"^(tôi|mình|em)\s+(có thể|được|nên)\s+hỏi\s+(những\s+)?(gì|điều gì|câu gì|câu hỏi gì)"
+    + _TRAILING,
+    r"^(bạn|hệ thống|trợ lý)\s+có\s+(những\s+)?(chức năng|tính năng)\s+gì" + _TRAILING,
+    r"^(help|trợ giúp|hướng dẫn( sử dụng)?)" + _TRAILING,
 )
 
 # -- scope ----------------------------------------------------------------------
@@ -221,6 +234,8 @@ def check_request(
             return decision
     if _CHITCHAT.match(text):
         return GuardDecision("chitchat")
+    if _HELP.search(text):
+        return GuardDecision("help")
     if role == "student":
         decision = _check_student(text, profile)
     elif role == "teacher":
