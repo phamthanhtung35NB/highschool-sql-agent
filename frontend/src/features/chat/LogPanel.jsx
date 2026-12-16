@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { formatSeconds } from '@/utils/format';
 
@@ -65,12 +65,19 @@ function depthOf(steps, index) {
   return depth;
 }
 
-// "agent, tools, agent, tools, agent" -> agent ×3, tools ×2 in first-seen order.
-function groupPath(path) {
-  const counts = new Map();
-  path.forEach((node) => counts.set(node, (counts.get(node) || 0) + 1));
-  return [...counts.entries()];
-}
+const STATE_LABELS = {
+  user_id: 'user_id (từ JWT)',
+  role: 'role (từ JWT)',
+  session_id: 'session_id',
+  intent: 'intent',
+  retry_count: 'Số lần sửa SQL',
+  nudge_count: 'Số lần nhắc',
+  last_row_count: 'Số dòng',
+  error: 'Lỗi',
+  last_preview: 'Kết quả (xem trước)',
+};
+
+const MESSAGE_LABELS = { human: 'Người hỏi', ai: 'Model', tool: 'Tool', system: 'Hệ thống' };
 
 function Summary({ trace }) {
   const other = Math.max(trace.total_ms - trace.llm_ms - trace.db_ms, 0);
@@ -121,19 +128,120 @@ function Summary({ trace }) {
   );
 }
 
-function Path({ path }) {
+// Each node in the order it ran; a chip opens that node's step in the waterfall.
+function Path({ steps, open, onOpen }) {
+  const nodes = steps.map((step, index) => ({ step, index })).filter(({ step }) => step.kind === 'node');
   return (
     <section className="trace-section">
       <h4>Đường đi qua graph</h4>
       <ol className="trace-path">
-        {groupPath(path).map(([node, count]) => (
-          <li key={node} className={`trace-node trace-node--${node}`}>
-            {node}
-            {count > 1 && <span className="trace-node__count">×{count}</span>}
+        {nodes.map(({ step, index }, order) => (
+          <li key={index}>
+            <button
+              type="button"
+              className={`trace-node trace-node--${step.name}${open === index ? ' active' : ''}${
+                step.status === 'error' ? ' trace-node--error' : ''
+              }`}
+              title="Xem input và output của node"
+              onClick={() => onOpen(open === index ? null : index)}
+            >
+              <span className="trace-node__count">{order + 1}</span>
+              {step.name}
+            </button>
           </li>
         ))}
       </ol>
+      <p className="muted small trace-hint">Bấm một node để xem input và output.</p>
     </section>
+  );
+}
+
+function Message({ message }) {
+  const label = message.type === 'tool' ? `Tool ${message.tool}` : MESSAGE_LABELS[message.type] || message.type;
+  return (
+    <li className={`io-message io-message--${message.type}`}>
+      <span className="io-message__who">{label}</span>
+      {message.content && <div className="io-message__text">{message.content}</div>}
+      {message.tool_calls?.map((call, i) => (
+        <div key={i} className="io-message__call">
+          gọi <code>{call.name}</code>
+          {call.args?.sql ? (
+            <SqlBlock sql={call.args.sql} label="SQL" open />
+          ) : (
+            <code className="io-json">{JSON.stringify(call.args)}</code>
+          )}
+        </div>
+      ))}
+    </li>
+  );
+}
+
+function StateView({ title, value }) {
+  if (!value || Object.keys(value).length === 0) {
+    return (
+      <div className="io-block">
+        <h5>{title}</h5>
+        <p className="muted small">Không có.</p>
+      </div>
+    );
+  }
+  const { messages, messages_total: total, profile, result, last_sql: lastSql, previous_sql: previousSql, ...fields } =
+    value;
+  return (
+    <div className="io-block">
+      <h5>{title}</h5>
+      {messages?.length > 0 && (
+        <>
+          <div className="muted small">
+            {total ? `Tin nhắn của lượt này (${messages.length}/${total} trong phiên)` : 'Tin nhắn thêm vào'}
+          </div>
+          <ul className="io-messages">
+            {messages.map((m, i) => (
+              <Message key={i} message={m} />
+            ))}
+          </ul>
+        </>
+      )}
+      {Object.keys(fields).length > 0 && (
+        <dl>
+          {Object.entries(fields).map(([key, v]) => (
+            <div key={key}>
+              <dt>{STATE_LABELS[key] || key}</dt>
+              <dd>
+                <DetailValue name={key} value={v} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {profile && (
+        <dl>
+          {Object.entries(profile).map(([key, v]) => (
+            <div key={key}>
+              <dt>profile.{key}</dt>
+              <dd>{Array.isArray(v) ? v.join(', ') : String(v)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {lastSql && <SqlBlock sql={lastSql} label="last_sql" />}
+      {previousSql && <SqlBlock sql={previousSql} label="previous_sql (lượt trước)" />}
+      {result && (
+        <dl>
+          {Object.entries(result)
+            .filter(([key]) => key !== 'sql')
+            .map(([key, v]) => (
+              <div key={key}>
+                <dt>result.{key}</dt>
+                <dd>
+                  <DetailValue name={key} value={v} />
+                </dd>
+              </div>
+            ))}
+        </dl>
+      )}
+      {result?.sql && <SqlBlock sql={result.sql} label="result.sql" />}
+    </div>
   );
 }
 
@@ -145,7 +253,7 @@ function DetailValue({ name, value }) {
 }
 
 function StepDetail({ step }) {
-  const { sql, tool_calls: toolCalls, ...rest } = step.detail;
+  const { sql, tool_calls: toolCalls, input, output, ...rest } = step.detail;
   const entries = Object.entries(rest).filter(([, v]) => v !== null && v !== undefined);
   return (
     <div className="trace-detail">
@@ -169,16 +277,29 @@ function StepDetail({ step }) {
           <div className="small">
             Model gọi tool <code>{call.name}</code>
           </div>
-          {call.args?.sql ? <SqlBlock sql={call.args.sql} /> : <code>{JSON.stringify(call.args)}</code>}
+          {call.args?.sql ? (
+            <SqlBlock sql={call.args.sql} label="SQL model viết" open />
+          ) : (
+            <code>{JSON.stringify(call.args)}</code>
+          )}
         </div>
       ))}
-      {sql && <SqlBlock sql={sql} />}
+      {sql && <SqlBlock sql={sql} label="SQL sau validator" open />}
+      {step.kind === 'node' && (
+        <>
+          <StateView title="Input (state node nhận)" value={input} />
+          <StateView title="Output (state node cập nhật)" value={output} />
+        </>
+      )}
     </div>
   );
 }
 
-function Waterfall({ trace }) {
-  const [open, setOpen] = useState(null);
+function Waterfall({ trace, open, setOpen }) {
+  const rows = useRef({});
+  useEffect(() => {
+    if (open != null) rows.current[open]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [open]);
   const total = Math.max(trace.total_ms, 1);
   return (
     <section className="trace-section">
@@ -189,7 +310,7 @@ function Waterfall({ trace }) {
           const width = Math.max((step.duration_ms / total) * 100, 0.8);
           const isOpen = open === index;
           return (
-            <li key={index}>
+            <li key={index} ref={(el) => (rows.current[index] = el)}>
               <button
                 type="button"
                 className={`waterfall__row${step.status === 'error' ? ' waterfall__row--error' : ''}${
@@ -219,6 +340,17 @@ function Waterfall({ trace }) {
         })}
       </ul>
     </section>
+  );
+}
+
+function TraceView({ trace }) {
+  const [open, setOpen] = useState(null);
+  return (
+    <>
+      <Summary trace={trace} />
+      <Path steps={trace.steps} open={open} onOpen={setOpen} />
+      <Waterfall trace={trace} open={open} setOpen={setOpen} />
+    </>
   );
 }
 
@@ -281,11 +413,7 @@ export function LogPanel({ messages, pending, selected, onSelect }) {
             <p className="muted small">Các lượt hỏi trước khi có tính năng trace không lưu bước chạy.</p>
           </div>
         ) : (
-          <>
-            <Summary trace={trace} />
-            <Path path={trace.path} />
-            <Waterfall key={index} trace={trace} />
-          </>
+          <TraceView key={index} trace={trace} />
         )}
       </div>
 
