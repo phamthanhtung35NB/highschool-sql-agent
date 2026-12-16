@@ -1,22 +1,103 @@
-"""Application settings, read from the environment and .env."""
+"""Application settings.
+
+Sources, highest priority first: environment variables, .env (secrets), then
+config/config.yaml (everything that is not secret, including LLM profiles), then
+the defaults below. See config/config.yaml for the available LLM profiles.
+"""
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+import yaml
+from dotenv import dotenv_values
 from pydantic import SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
 Role = Literal["admin", "teacher", "student"]
 ROLES: tuple[Role, ...] = ("admin", "teacher", "student")
 
+DEFAULT_CONFIG = ROOT / "config" / "config.yaml"
+
+def _env(name: str) -> str | None:
+    """A variable from the process environment, else from .env; empty counts as unset."""
+    value = os.environ.get(name) or dotenv_values(ROOT / ".env").get(name)
+    return value or None
+
+def load_yaml_settings(path: Path | None = None) -> dict[str, Any]:
+    """Flatten config.yaml into Settings field names, resolving the active LLM profile.
+
+    LLM_PROFILE (environment or .env) overrides `llm.profile`. When the app runs in a
+    container, LLM_LOCALHOST_ALIAS (e.g. host.docker.internal) replaces localhost in
+    the profile's base_url, so the same file works on the host and in Docker.
+    """
+    path = path or Path(_env("APP_CONFIG") or DEFAULT_CONFIG)
+    if not path.exists():
+        return {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    llm = data.get("llm") or {}
+    agent, api = data.get("agent") or {}, data.get("api") or {}
+    logging, tracing = data.get("logging") or {}, data.get("tracing") or {}
+
+    values: dict[str, Any] = {
+        "max_rows": agent.get("max_rows"),
+        "max_sql_retries": agent.get("max_sql_retries"),
+        "history_turns": agent.get("history_turns"),
+        "jwt_expire_minutes": api.get("jwt_expire_minutes"),
+        "cors_origins": api.get("cors_origins"),
+        "log_level": logging.get("level"),
+        "log_file": logging.get("file"),
+        "langsmith_tracing": tracing.get("langsmith"),
+        "langsmith_project": tracing.get("project"),
+    }
+    profiles = llm.get("profiles") or {}
+    name = _env("LLM_PROFILE") or llm.get("profile")
+    if name:
+        if name not in profiles:
+            raise ValueError(
+                f"LLM profile {name!r} is not in {path}; available: {', '.join(profiles)}"
+            )
+        profile = profiles[name]
+        provider = profile.get("provider", "ollama")
+        values.update(llm_profile=name, llm_provider=provider, llm_params=profile.get("params"))
+        if provider == "ollama":
+            base_url = profile.get("base_url")
+            alias = _env("LLM_LOCALHOST_ALIAS")
+            if base_url and alias:
+                base_url = base_url.replace("://localhost", f"://{alias}").replace(
+                    "://127.0.0.1", f"://{alias}"
+                )
+            values.update(ollama_base_url=base_url, ollama_model=profile.get("model"))
+        else:
+            values["gemini_model"] = profile.get("model")
+    return {key: value for key, value in values.items() if value is not None}
+
+class YamlSettingsSource(PydanticBaseSettingsSource):
+    def __init__(self, settings_cls: type[BaseSettings]):
+        super().__init__(settings_cls)
+        self._values = load_yaml_settings()
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        return self._values.get(field_name), field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        return dict(self._values)
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
+    # Empty variables count as unset: docker compose passes `LLM_PROFILE=` when it is
+    # not set, which must not hide the profile chosen in config.yaml.
+    model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore", env_ignore_empty=True)
 
     # Database: one read-only login per agent role (see db/roles.sh).
     db_host: str = "127.0.0.1"
@@ -27,12 +108,13 @@ class Settings(BaseSettings):
     agent_student_password: SecretStr
     auth_reader_password: SecretStr | None = None
 
-    # LLM: "ollama" (self-hosted, default) or "gemini" (needs the gemini extra).
+    # LLM: chosen through a profile in config/config.yaml (see load_yaml_settings).
+    llm_profile: str | None = None
     llm_provider: Literal["ollama", "gemini"] = "ollama"
-    llm_temperature: float = 0.0
+    # Keyword arguments for the chat model (temperature, num_ctx, top_p, ...).
+    llm_params: dict[str, Any] = {"temperature": 0, "num_ctx": 8192}
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:3b"
-    ollama_num_ctx: int = 8192
     google_api_key: SecretStr | None = None
     gemini_model: str | None = None
 
@@ -57,6 +139,28 @@ class Settings(BaseSettings):
     max_rows: int = 100
     max_sql_retries: int = 3
     history_turns: int = 10
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        yaml_settings = YamlSettingsSource(settings_cls)
+        return init_settings, env_settings, dotenv_settings, yaml_settings, file_secret_settings
+
+    def llm_label(self) -> str:
+        """e.g. "local-cpu: ollama qwen2.5:3b @ http://localhost:11434" (for logs and CLI)."""
+        if self.llm_provider == "ollama":
+            detail = f"ollama {self.ollama_model} @ {self.ollama_base_url}"
+        else:
+            detail = f"gemini {self.gemini_model}"
+        if self.llm_params:
+            detail += " (" + ", ".join(f"{k}={v}" for k, v in self.llm_params.items()) + ")"
+        return f"{self.llm_profile}: {detail}" if self.llm_profile else detail
 
     def db_login(self, role: Role) -> tuple[str, str]:
         """Database user and password for an agent role."""

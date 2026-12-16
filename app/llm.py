@@ -1,4 +1,4 @@
-"""Chat model factory. The provider is chosen by LLM_PROVIDER in the settings."""
+"""Chat model factory: provider, model and parameters come from the active LLM profile."""
 
 from __future__ import annotations
 
@@ -12,10 +12,7 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
         from langchain_ollama import ChatOllama
 
         return ChatOllama(
-            model=settings.ollama_model,
-            base_url=settings.ollama_base_url,
-            temperature=settings.llm_temperature,
-            num_ctx=settings.ollama_num_ctx,
+            model=settings.ollama_model, base_url=settings.ollama_base_url, **settings.llm_params
         )
 
     if settings.llm_provider == "gemini":
@@ -30,7 +27,7 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
         return ChatGoogleGenerativeAI(
             model=settings.gemini_model,
             google_api_key=settings.google_api_key,
-            temperature=settings.llm_temperature,
+            **settings.llm_params,
         )
 
     raise ValueError(f"Unknown LLM provider: {settings.llm_provider}")
