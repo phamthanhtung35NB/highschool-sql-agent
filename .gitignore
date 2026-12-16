@@ -31,3 +31,6 @@ logs/
 .vscode/
 .idea/
 .DS_Store
+
+# Evaluation outputs
+eval/
