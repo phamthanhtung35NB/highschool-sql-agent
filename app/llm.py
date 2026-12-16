@@ -30,4 +30,23 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
             **settings.llm_params,
         )
 
+    if settings.llm_provider == "openai":
+        try:
+            from langchain_openai import ChatOpenAI
+        except ImportError as exc:
+            raise RuntimeError(
+                "provider openai needs langchain-openai: uv add langchain-openai"
+            ) from exc
+        if not settings.openai_api_key or not settings.openai_model or not settings.openai_base_url:
+            raise RuntimeError(
+                f"LLM profile {settings.llm_profile!r} needs base_url, model and an API key "
+                "(the variable named by api_key_env, e.g. FPT_API_KEY in .env)"
+            )
+        return ChatOpenAI(
+            model=settings.openai_model,
+            base_url=settings.openai_base_url,
+            api_key=settings.openai_api_key,
+            **settings.llm_params,
+        )
+
     raise ValueError(f"Unknown LLM provider: {settings.llm_provider}")

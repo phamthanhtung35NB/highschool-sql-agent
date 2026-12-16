@@ -2,7 +2,7 @@
 
 llm:
   # Profile in use. Override without editing: LLM_PROFILE=laptop-gpu
-  profile: laptop-gpu
+  profile: fpt
   profiles:
     # Ollama on this machine, CPU only (Intel i5-14600K): 20-90 s per question.
     local-cpu:
@@ -31,6 +31,17 @@ llm:
       model: gemini-2.5-flash
       params:
         temperature: 0
+    # FPT AI Marketplace, OpenAI-compatible API (needs FPT_API_KEY in .env).
+    # The key must allow the model below (My API Keys > Specific models).
+    # Passed to ChatOpenAI: temperature, max_tokens, top_p, timeout, ...
+    fpt:
+      provider: openai
+      base_url: https://mkp-api.fptcloud.com/v1
+      model: GLM-5.3-Flash      # or GLM-5.2 (larger)
+      api_key_env: FPT_API_KEY  # name of the variable, not the key
+      params:
+        temperature: 0
+        timeout: 120
 
 agent:
   max_rows: 100         # rows returned to the model per query

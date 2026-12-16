@@ -78,6 +78,15 @@ def load_yaml_settings(path: Path | None = None) -> dict[str, Any]:
                     "://127.0.0.1", f"://{alias}"
                 )
             values.update(ollama_base_url=base_url, ollama_model=profile.get("model"))
+        elif provider == "openai":
+            # Any OpenAI-compatible API (FPT AI Token Factory...). The profile names the
+            # variable holding the key; the key itself stays in .env.
+            values.update(
+                openai_base_url=profile.get("base_url"), openai_model=profile.get("model")
+            )
+            key_env = profile.get("api_key_env")
+            if key_env:
+                values["openai_api_key"] = _env(key_env)
         else:
             values["gemini_model"] = profile.get("model")
     return {key: value for key, value in values.items() if value is not None}
@@ -110,13 +119,16 @@ class Settings(BaseSettings):
 
     # LLM: chosen through a profile in config/config.yaml (see load_yaml_settings).
     llm_profile: str | None = None
-    llm_provider: Literal["ollama", "gemini"] = "ollama"
+    llm_provider: Literal["ollama", "gemini", "openai"] = "ollama"
     # Keyword arguments for the chat model (temperature, num_ctx, top_p, ...).
     llm_params: dict[str, Any] = {"temperature": 0, "num_ctx": 8192}
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:3b"
     google_api_key: SecretStr | None = None
     gemini_model: str | None = None
+    openai_base_url: str | None = None
+    openai_model: str | None = None
+    openai_api_key: SecretStr | None = None
 
     # Conversation memory: a separate database the agent logins cannot reach.
     memory_db_name: str = "agent_memory"
@@ -159,6 +171,8 @@ class Settings(BaseSettings):
         """e.g. "local-cpu: ollama qwen2.5:3b @ http://localhost:11434" (for logs and CLI)."""
         if self.llm_provider == "ollama":
             detail = f"ollama {self.ollama_model} @ {self.ollama_base_url}"
+        elif self.llm_provider == "openai":
+            detail = f"openai-compatible {self.openai_model} @ {self.openai_base_url}"
         else:
             detail = f"gemini {self.gemini_model}"
         if self.llm_params:
