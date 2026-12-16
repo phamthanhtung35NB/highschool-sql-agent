@@ -13,7 +13,7 @@ Role = Literal["admin", "teacher", "student"]
 
 
 class HealthResponse(BaseModel):
-    status: Literal["ok"] = Field(description="Luôn là `ok` khi API đang chạy.")
+    status: Literal["ok"]
 
 
 # -- auth -------------------------------------------------------------------------------
@@ -30,22 +30,20 @@ class LoginRequest(BaseModel):
         }
     )
 
-    username: str = Field(
-        min_length=1, max_length=64, description="Tên đăng nhập, không phân biệt hoa thường."
-    )
-    password: str = Field(min_length=1, max_length=128, description="Mật khẩu.")
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class UserInfo(BaseModel):
-    username: str = Field(description="Tên đăng nhập.")
-    role: Role = Field(description="Vai trò: `admin`, `teacher` hoặc `student`.")
+    username: str
+    role: Role
 
 
 class LoginResponse(BaseModel):
     access_token: str = Field(
         description="JWT. Gửi kèm mọi request sau: header `Authorization: Bearer <token>`."
     )
-    token_type: Literal["bearer"] = Field(description="Luôn là `bearer`.")
+    token_type: Literal["bearer"]
     user: UserInfo
 
 
@@ -69,30 +67,30 @@ class MeResponse(BaseModel):
         }
     )
 
-    username: str = Field(description="Tên đăng nhập.")
-    role: Role = Field(description="Vai trò lấy từ token.")
-    name: str = Field(description='Họ tên (ban giám hiệu: "Ban giám hiệu").')
+    username: str
+    role: Role
+    name: str
     class_name: str | None = Field(None, description="Lớp năm học hiện tại (chỉ học sinh).")
     homeroom: list[str] = Field([], description="Lớp chủ nhiệm năm học hiện tại (giáo viên).")
     teaching: list[str] = Field([], description="Lớp và môn đang dạy năm học hiện tại (giáo viên).")
     scope: str = Field(description="Phạm vi dữ liệu người này được xem, diễn đạt bằng lời.")
-    school_year: str | None = Field(None, description="Năm học hiện tại, ví dụ `2026-2027`.")
-    semester: str | None = Field(None, description="Học kỳ hiện tại.")
+    school_year: str | None = None
+    semester: str | None = None
 
 
 # -- sessions -----------------------------------------------------------------------------
 
 
 class SessionCreated(BaseModel):
-    session_id: str = Field(description="Id phiên hội thoại (UUID); dùng cho `POST /chat`.")
-    created_at: datetime = Field(description="Thời điểm tạo.")
+    session_id: str = Field(description="Dùng cho `POST /chat`.")
+    created_at: datetime
 
 
 class SessionInfo(BaseModel):
-    session_id: str = Field(description="Id phiên hội thoại.")
-    title: str = Field(description="Câu hỏi đầu tiên của phiên (rỗng nếu chưa hỏi gì).")
-    created_at: datetime = Field(description="Thời điểm tạo.")
-    message_count: int = Field(description="Số câu hỏi đã gửi trong phiên.")
+    session_id: str
+    title: str = Field(description="Câu hỏi đầu tiên của phiên.")
+    created_at: datetime
+    message_count: int
 
 
 # -- chat -----------------------------------------------------------------------------------
@@ -178,23 +176,21 @@ class ChatResponse(BaseModel):
 
 
 class MessageItem(BaseModel):
-    question: str = Field(description="Câu hỏi đã gửi.")
-    result: ChatResponse = Field(description="Kết quả `POST /chat` đã trả cho câu hỏi đó.")
+    question: str
+    result: ChatResponse
 
 
 # -- errors ----------------------------------------------------------------------------------
 
 
 class HttpError(BaseModel):
-    detail: str = Field(description="Mô tả lỗi.")
+    detail: str
 
 
 class DeniedError(BaseModel):
-    status: Literal["denied"] = Field(description="Luôn là `denied`.")
-    code: Literal["SESSION_NOT_OWNED"] = Field(
-        description="Phiên không tồn tại hoặc của người khác."
-    )
-    message: str = Field(description="Thông báo cho người dùng.")
+    status: Literal["denied"]
+    code: Literal["SESSION_NOT_OWNED"]
+    message: str
 
 
 UNAUTHORIZED = {

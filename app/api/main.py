@@ -89,14 +89,10 @@ Cổng API này được mở ra mạng **có chủ ý để kiểm thử**.
 """
 
 TAGS = [
-    {"name": "Hệ thống", "description": "Kiểm tra API còn chạy."},
-    {"name": "Xác thực", "description": "Đăng nhập và thông tin người đang đăng nhập."},
-    {
-        "name": "Phiên hội thoại",
-        "description": "Mỗi phiên giữ lịch sử riêng (lưu ở database `agent_memory`) để hỏi tiếp; "
-        "chỉ người tạo phiên được dùng và xem.",
-    },
-    {"name": "Hỏi đáp", "description": "Gửi câu hỏi cho agent."},
+    {"name": "Hệ thống"},
+    {"name": "Xác thực"},
+    {"name": "Phiên hội thoại", "description": "Chỉ người tạo phiên được dùng và xem."},
+    {"name": "Hỏi đáp"},
 ]
 
 app = FastAPI(
@@ -131,9 +127,8 @@ def sessions_of(request: Request) -> SessionStore:
 AgentDep = Annotated[Agent, Depends(agent_of)]
 Sessions = Annotated[SessionStore, Depends(sessions_of)]
 
-@app.get("/health", tags=["Hệ thống"], summary="Kiểm tra API còn chạy")
+@app.get("/health", tags=["Hệ thống"], summary="Kiểm tra API")
 def health() -> HealthResponse:
-    """Không cần đăng nhập. Dùng cho healthcheck của Docker."""
     return HealthResponse(status="ok")
 
 @app.post(
@@ -143,11 +138,7 @@ def health() -> HealthResponse:
     responses={401: {"model": HttpError, "description": "Sai tên đăng nhập hoặc mật khẩu."}},
 )
 def login(body: LoginRequest) -> LoginResponse:
-    """Kiểm tra mật khẩu bằng login `auth_reader` (chỉ đọc được bảng `users`) và trả JWT.
-
-    Sai mật khẩu và tên đăng nhập không tồn tại trả cùng một lỗi, để không dò được tên
-    đăng nhập. Tài khoản demo: `admin`, `gv01`, `hs001`, `hs002`, mật khẩu `demo123`.
-    """
+    """Tài khoản demo: `admin`, `gv01`, `hs001`, `hs002`; mật khẩu `demo123`."""
     settings = get_settings()
     user = authenticate(body.username, body.password, settings)
     if user is None:
@@ -178,11 +169,10 @@ def _scope_summary(role: str, profile: dict[str, Any]) -> str:
 @app.get(
     "/me",
     tags=["Xác thực"],
-    summary="Người đang đăng nhập và phạm vi dữ liệu",
+    summary="Thông tin người đang đăng nhập",
     responses=UNAUTHORIZED,
 )
 def me(user: User, agent: AgentDep) -> MeResponse:
-    """Tên, vai trò, lớp và phạm vi dữ liệu được xem, đọc bằng chính login của vai trò đó."""
     profile = load_profile(agent.db, user.role, user.user_id)
     return MeResponse(**{
         "username": user.username,
@@ -200,19 +190,17 @@ def me(user: User, agent: AgentDep) -> MeResponse:
     "/sessions",
     status_code=status.HTTP_201_CREATED,
     tags=["Phiên hội thoại"],
-    summary="Tạo phiên hội thoại mới",
+    summary="Tạo phiên hội thoại",
     responses=UNAUTHORIZED,
 )
 def create_session(user: User, store: Sessions) -> SessionCreated:
-    """Phiên thuộc về người tạo. Dùng `session_id` trả về cho `POST /chat`."""
     session = store.create(user.user_id)
     return SessionCreated(session_id=session.id, created_at=session.created_at)
 
 @app.get(
-    "/sessions", tags=["Phiên hội thoại"], summary="Các phiên của tôi", responses=UNAUTHORIZED
+    "/sessions", tags=["Phiên hội thoại"], summary="Danh sách phiên", responses=UNAUTHORIZED
 )
 def list_sessions(user: User, store: Sessions) -> list[SessionInfo]:
-    """Mới cập nhật trước. Chỉ gồm phiên của người đang đăng nhập."""
     return [
         SessionInfo(
             session_id=s.id, title=s.title, created_at=s.created_at,
@@ -224,11 +212,10 @@ def list_sessions(user: User, store: Sessions) -> list[SessionInfo]:
 @app.get(
     "/sessions/{session_id}/messages",
     tags=["Phiên hội thoại"],
-    summary="Lịch sử câu hỏi và kết quả của một phiên",
+    summary="Lịch sử một phiên",
     responses={**UNAUTHORIZED, **NOT_OWNED},
 )
 def session_messages(session_id: str, user: User, store: Sessions) -> list[MessageItem]:
-    """Theo thứ tự đã hỏi. Phiên của người khác (hoặc không tồn tại) trả 403."""
     return [MessageItem(**m) for m in store.messages(store.owned(session_id, user.user_id))]
 
 @app.post(
