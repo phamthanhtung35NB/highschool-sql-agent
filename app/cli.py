@@ -16,6 +16,7 @@ import psycopg
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent.graph import Agent
+from app.agent.models import AgentResult
 from app.config import get_settings
 from app.observability import configure_tracing, setup_logging
 
@@ -34,13 +35,13 @@ def lookup_user(username: str) -> tuple[int, str]:
     return row[0], row[1]
 
 
-def show(result: dict) -> None:
-    if result.get("sql"):
-        print(f"\n[SQL] {result['sql']}")
-    if result["status"] == "ok":
-        print(f"[{result.get('row_count')} dòng]\n{result['answer']}\n")
+def show(result: AgentResult) -> None:
+    if result.sql:
+        print(f"\n[SQL] {result.sql}")
+    if result.status == "ok":
+        print(f"[{result.row_count} dòng]\n{result.answer}\n")
     else:
-        print(f"[{result['status']} {result['code']}] {result['message']}\n")
+        print(f"[{result.status} {result.code}] {result.message}\n")
 
 
 def main() -> None:

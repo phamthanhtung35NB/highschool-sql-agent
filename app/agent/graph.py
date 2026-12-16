@@ -22,7 +22,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
 from app.agent.context import load_profile
-from app.agent.models import Profile
+from app.agent.models import AgentResult, Profile
 from app.agent.prompts import NUDGE_AFTER_ERROR, NUDGE_NO_QUERY, build_system_prompt
 from app.agent.state import AgentState
 from app.agent.tools import SchemaCatalog, identity, make_tools
@@ -253,7 +253,7 @@ class Agent:
         role: str,
         thread_id: str = "default",
         request_id: str | None = None,
-    ) -> dict:
+    ) -> AgentResult:
         """Answer one question and write one summary log line for it."""
         request_id = request_id or uuid.uuid4().hex
         config: RunnableConfig = {
@@ -285,12 +285,12 @@ class Agent:
             log.exception("agent failed", extra={"fields": summary})
             log_request(summary)
             raise
-        result = state["result"]
+        result = AgentResult.model_validate(state["result"])
         preview = state.get("last_preview") or {}
         summary.update(
             intent=state.get("intent"),
-            status=result.get("status"),
-            error_code=result.get("code"),
+            status=result.status,
+            error_code=result.code,
             sql=state.get("last_sql"),
             row_count=state.get("last_row_count"),
             truncated=preview.get("truncated"),

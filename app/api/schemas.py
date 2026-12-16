@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.agent.models import AgentResult
 
 Role = Literal["admin", "teacher", "student"]
 
@@ -118,13 +120,9 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1000, description="Câu hỏi bằng tiếng Việt.")
 
 
-class ResultPreview(BaseModel):
-    columns: list[str] = Field(description="Tên cột của kết quả truy vấn.")
-    rows: list[list[Any]] = Field(description="Tối đa 20 dòng đầu của kết quả.")
-    truncated: bool = Field(description="`true` nếu truy vấn trả nhiều hơn 100 dòng và đã bị cắt.")
+class ChatResponse(AgentResult):
+    """AgentResult plus the request id and timing added by the API."""
 
-
-class ChatResponse(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -153,22 +151,6 @@ class ChatResponse(BaseModel):
         }
     )
 
-    status: Literal["ok", "denied", "error"] = Field(
-        description="`ok`: có câu trả lời. `denied`: yêu cầu bị từ chối (ghi dữ liệu, vượt "
-        "quyền). `error`: không trả lời được (SQL lỗi sau 3 lần sửa, truy vấn quá lâu, sự cố)."
-    )
-    answer: str | None = Field(None, description="Câu trả lời bằng tiếng Việt (khi `ok`).")
-    sql: str | None = Field(None, description="Câu SQL đã chạy (hoặc bị chặn) cho câu hỏi này.")
-    row_count: int | None = Field(None, description="Số dòng truy vấn trả về.")
-    preview: ResultPreview | None = Field(None, description="Các dòng đầu của kết quả để hiển thị.")
-    code: str | None = Field(
-        None,
-        description="Mã lỗi khi `denied`/`error`: `FORBIDDEN_WRITE`, `FORBIDDEN_SCOPE`, "
-        "`INVALID_SQL`, `QUERY_TIMEOUT`, `INTERNAL`.",
-    )
-    message: str | None = Field(
-        None, description="Thông báo cho người dùng khi bị từ chối hoặc lỗi."
-    )
     request_id: str | None = Field(
         None, description="Id của câu hỏi; trùng với dòng log JSON và trace LangSmith."
     )

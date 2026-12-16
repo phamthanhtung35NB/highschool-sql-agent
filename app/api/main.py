@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 
 from app.agent.context import load_profile
 from app.agent.graph import Agent
-from app.agent.models import Profile
+from app.agent.models import AgentResult, Profile
 from app.api.auth import User, authenticate, create_token
 from app.api.schemas import (
     NOT_OWNED,
@@ -247,15 +247,13 @@ def chat(
             body.message, user.user_id, user.role, thread_id=session.id, request_id=request_id
         )
     except Exception:  # model server down, database unreachable: already logged by the agent
-        result = {
-            "status": "error",
-            "code": "INTERNAL",
-            "message": "Hệ thống đang gặp sự cố, bạn thử lại sau nhé.",
-        }
-    result = {
-        **result,
-        "request_id": request_id,
-        "latency_ms": round((time.perf_counter() - started) * 1000),
-    }
-    store.record(session, body.message, result)
-    return ChatResponse(**result)
+        result = AgentResult(
+            status="error", code="INTERNAL", message="Hệ thống đang gặp sự cố, bạn thử lại sau nhé."
+        )
+    reply = ChatResponse(
+        **result.model_dump(),
+        request_id=request_id,
+        latency_ms=round((time.perf_counter() - started) * 1000),
+    )
+    store.record(session, body.message, reply.model_dump(mode="json"))
+    return reply

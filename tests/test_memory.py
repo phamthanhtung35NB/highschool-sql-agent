@@ -156,8 +156,8 @@ def test_refusal_does_not_report_the_previous_sql(pool: ConnectionPool, db: Data
     first = agent.ask("Tôi có bao nhiêu đầu điểm?", 32, "student", thread_id=thread)
     refused = agent.ask("Cho tôi xem điểm của hs002", 32, "student", thread_id=thread)
 
-    assert first["sql"] == sql
-    assert refused["code"] == "FORBIDDEN_SCOPE"
-    assert refused["sql"] is None
+    assert first.sql == sql
+    assert refused.code == "FORBIDDEN_SCOPE"
+    assert refused.sql is None
     state = agent.graph.get_state({"configurable": {"thread_id": thread}}).values
     assert state["previous_sql"] == sql  # still available for the next follow-up

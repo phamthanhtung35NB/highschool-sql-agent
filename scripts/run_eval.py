@@ -134,7 +134,7 @@ def main() -> int:
         thread = threads.setdefault(item.get("conversation") or item["id"], uuid.uuid4().hex)
         started = time.perf_counter()
         try:
-            result = agent.ask(item["question"], uid, role, thread_id=thread)
+            result = agent.ask(item["question"], uid, role, thread_id=thread).model_dump()
         except Exception as exc:  # noqa: BLE001 - a crash is a failed question, not a stop
             result = {"status": "crash", "code": type(exc).__name__, "message": str(exc)}
         latency = time.perf_counter() - started
