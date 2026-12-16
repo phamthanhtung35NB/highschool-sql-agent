@@ -42,7 +42,7 @@ Tổng cộng 13 bảng, có khóa ngoại, ràng buộc `UNIQUE` và `CHECK` (v
 | --- | --- | --- |
 | Ngôn ngữ | Python 3.12 | Toàn bộ backend và agent |
 | Agent framework | LangGraph, LangChain | Xây dựng workflow agent dạng graph, quản lý tool calling |
-| LLM | Ollama tự host (`langchain-ollama`), mặc định `qwen2.5:3b`; đổi sang Google Gemini bằng `LLM_PROVIDER=gemini` | Hiểu câu hỏi, sinh SQL, diễn đạt câu trả lời |
+| LLM | Ollama tự host (`langchain-ollama`), mặc định `qwen2.5:3b`; chọn máy chạy model (CPU máy này, GPU laptop) hoặc Google Gemini bằng profile trong `config/config.yaml` | Hiểu câu hỏi, sinh SQL, diễn đạt câu trả lời |
 | Database | PostgreSQL 16 (Docker) | Lưu dữ liệu trường học; Row-Level Security và role chỉ đọc |
 | SQL validation | sqlglot | Phân tích cú pháp SQL, chặn câu lệnh ghi, DDL và hàm ngoài allowlist |
 | Memory | LangGraph `PostgresSaver` | Lưu hội thoại theo từng session trên database riêng |
@@ -89,7 +89,7 @@ Bảo mật được thực hiện nhiều lớp: vai trò lấy từ JWT (khôn
 cp .env.example .env
 
 # 2. Model
-ollama pull qwen2.5:3b            # hoặc: LLM_PROVIDER=gemini + GOOGLE_API_KEY, GEMINI_MODEL; uv sync --extra gemini
+ollama pull qwen2.5:3b            # model của profile mặc định; xem mục Cấu hình để dùng GPU laptop hoặc Gemini
 
 # 3. Database: schema, login theo vai trò, Row-Level Security, database agent_memory
 docker compose up -d
@@ -107,6 +107,24 @@ cd frontend && npm install && npm run dev
 
 Database mở ở cổng `5440`, API ở `8020`, giao diện ở `5173`. Đổi `DB_PORT` trong `.env` nếu cổng đã bị dùng. Script khởi tạo database chỉ chạy khi volume trống; muốn làm lại từ đầu: `docker compose down -v`, rồi `docker compose up -d` và seed lại.
 
+### Cấu hình
+
+Cấu hình không bí mật nằm ở [`config/config.yaml`](config/config.yaml); bí mật (mật khẩu, `JWT_SECRET`, khóa API) nằm ở `.env`. Biến môi trường ghi đè cả hai.
+
+Model được chọn bằng **profile**: mỗi profile ghi máy chạy model, tên model và tham số (`temperature`, `num_ctx`, `top_p`, `keep_alive`...).
+
+| Profile | Dùng khi |
+| --- | --- |
+| `local-cpu` | Ollama trên máy này, chỉ CPU |
+| `laptop-gpu` | Ollama trên laptop có GPU (qua Tailscale) |
+| `gemini` | Google Gemini (`uv sync --extra gemini`, `GOOGLE_API_KEY` trong `.env`) |
+
+```bash
+# đổi hẳn: sửa `llm.profile` trong config/config.yaml; đổi tạm một lần chạy:
+LLM_PROFILE=laptop-gpu uv run uvicorn app.api.main:app --port 8020
+LLM_PROFILE=laptop-gpu docker compose up -d api
+```
+
 ### Chạy toàn bộ bằng Docker
 
 Cần Docker và Ollama trên máy (đã `ollama pull qwen2.5:3b`); không cần cài Python hay Node.
@@ -117,7 +135,7 @@ docker compose up -d --build                  # database, API (cổng 8020), gia
 docker compose --profile seed run --rm seed   # nạp dữ liệu mẫu, chỉ lần đầu
 ```
 
-Mở `http://localhost:8030`, chọn một tài khoản demo. Container API gọi Ollama trên máy qua `host.docker.internal:11434` (đổi bằng `OLLAMA_DOCKER_URL`). Xem log từng câu hỏi: `docker compose logs -f api`.
+Mở `http://localhost:8030`, chọn một tài khoản demo. Container API đọc `config/config.yaml` (mount từ máy, sửa xong `docker compose restart api`); profile trỏ tới `localhost` nghĩa là Ollama trên máy host. Xem log từng câu hỏi: `docker compose logs -f api`.
 
 ### Cách dùng khác
 
@@ -164,6 +182,7 @@ Bộ đánh giá (`tests/eval_questions.yaml`) chạy SQL của agent bằng đ�
 ## Cấu trúc thư mục
 
 ```text
+config/      config.yaml: profile LLM (CPU máy này, GPU laptop, Gemini) và cấu hình không bí mật
 db/          schema, mô tả bảng, login theo vai trò, RLS, database agent_memory, seed
 app/
   agent/     graph LangGraph, state, hồ sơ người hỏi, tools, prompt
