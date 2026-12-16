@@ -84,12 +84,12 @@ load_context -> guard --(vi phạm)--> refuse
 | `messages` | Lịch sử hội thoại |
 | `user_id`, `role`, `session_id` | Danh tính, chỉ lấy từ JWT và session đã xác thực |
 | `intent` | Kết quả của `guard`: `query`, `chitchat` hoặc `refused` |
-| `profile` | Hồ sơ người hỏi và học kỳ hiện tại, do `load_context` nạp |
+| `profile` | Hồ sơ người hỏi và học kỳ hiện tại, do `load_context` nạp (class `Profile`, lưu trong state dưới dạng dict để checkpointer ghi được) |
 | `last_sql`, `last_row_count` | Câu SQL gần nhất (ghi lại cả khi bị từ chối) và số dòng; dùng cho câu hỏi tiếp theo và log |
 | `retry_count` | Số lần đã sửa SQL lỗi |
 | `nudge_count` | Số lần đã nhắc model truy vấn thay vì trả lời bằng lời (tối đa 2 mỗi câu hỏi) |
 | `error` | Mã lỗi nếu có |
-| `result` | Kết quả trả cho người gọi: `ok` kèm câu trả lời, hoặc `denied`/`error` kèm mã lỗi |
+| `result` | Kết quả trả cho người gọi: `ok` kèm câu trả lời, hoặc `denied`/`error` kèm mã lỗi; `Agent.ask()` trả về dưới dạng class `AgentResult` |
 
 ### 3.3 Tools
 
@@ -317,6 +317,7 @@ app/
   memory.py             # pool tới agent_memory, checkpointer PostgresSaver
   agent/                # điều phối: graph, state, hồ sơ người hỏi, tools, prompt
     graph.py  state.py  context.py  tools.py  prompts.py
+    models.py           # Profile, AgentResult: dữ liệu trao đổi giữa agent và nơi gọi
   security/             # các lớp bảo vệ trước database
     policy.py           # bảng được phép theo role (khớp GRANT)
     guard.py            # luật từ chối sớm
