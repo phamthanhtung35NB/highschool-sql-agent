@@ -96,3 +96,30 @@ flowchart LR
 - Model trả lời bằng lời mà chưa truy vấn, hoặc gặp lỗi SQL thì chỉ giải thích thay vì sửa: node `agent` nhắc thêm một lần rồi hỏi lại.
 - SQL dùng cột không tồn tại: lỗi trả về kèm danh sách cột thật của các bảng trong câu và tên bảng thật sự có cột đó.
 - SQL sai cú pháp hoặc sai tên được trả lại cho model tự sửa, tối đa 3 lần. Lỗi quyền thì dừng ngay, không thử lại.
+
+## 4. Cách xử lý một yêu cầu
+
+Một câu hỏi đi qua API (`POST /chat`) như sau:
+
+1. **Xác thực.** JWT cho biết `user_id` và `role`; nội dung tin nhắn không bao giờ quyết định danh tính. Người gọi phải sở hữu session, nếu không trả `SESSION_NOT_OWNED`.
+2. **Nạp ngữ cảnh.** Checkpointer đọc state của session từ database `agent_memory`; hồ sơ người hỏi được nạp bằng chính login của role.
+3. **Guard.** Luật cố định từ chối sớm yêu cầu ghi, yêu cầu đổi quyền qua tin nhắn và câu hỏi ngoài phạm vi; không tốn lượt gọi LLM.
+4. **Agent và tools.** LLM viết SQL; SQL được validator kiểm tra rồi chạy bằng login chỉ đọc của role; lỗi có thể sửa được trả lại cho LLM.
+5. **Trả lời và ghi vết.** Kết quả lưu vào session; một dòng log JSON và một trace LangSmith cùng mang `request_id` của câu hỏi.
+
+**Bốn lớp bảo vệ độc lập.** Một lớp bị vượt qua thì lớp sau vẫn chặn.
+
+| Lớp | Cơ chế | Chặn |
+| --- | --- | --- |
+| Xác thực | JWT; role chỉ lấy từ token | "Tôi là admin" trong tin nhắn |
+| Guard | Luật trên câu hỏi và hồ sơ người hỏi (lớp học, lớp dạy và chủ nhiệm theo năm học) | Yêu cầu ghi; học sinh hỏi dữ liệu người khác hoặc thống kê cả lớp; giáo viên hỏi lớp không dạy, hỏi khoản thu |
+| Validator (sqlglot) | Duyệt toàn bộ cây cú pháp; allowlist bảng theo role và allowlist hàm | Lệnh ghi, DDL, `SELECT INTO`, `FOR UPDATE`, kể cả ẩn trong CTE; nhiều câu lệnh; `set_config`, `pg_*`, schema hệ thống; tự giới hạn 100 dòng |
+| Database | Một login chỉ đọc cho mỗi role, Row-Level Security (16 policy), `statement_timeout` 5 giây | Mọi thứ lọt qua các lớp trên |
+
+Guard tồn tại vì RLS lọc dòng **âm thầm**: học sinh hỏi "điểm trung bình cả lớp" sẽ nhận trung bình trên điểm của riêng mình, một câu trả lời sai chứ không phải một lỗi. Guard biến những câu như vậy thành lời từ chối rõ ràng. Allowlist hàm là bắt buộc: test cho thấy nếu SQL gọi được `set_config('app.user_id', …)` thì đọc được dữ liệu người khác dù đã có RLS.
+
+Lỗi trả theo một định dạng: `{"status": "denied", "code": "FORBIDDEN_SCOPE", "message": "Bạn không dạy hoặc chủ nhiệm lớp 10A2 năm học 2026-2027."}`. Các mã gồm `FORBIDDEN_WRITE`, `FORBIDDEN_SCOPE`, `INVALID_SQL`, `QUERY_TIMEOUT`, `SESSION_NOT_OWNED`.
+
+**Ngữ cảnh hội thoại.** State của graph được lưu bằng `PostgresSaver` theo `thread_id = session_id` trong database `agent_memory`, tách khỏi dữ liệu trường; các login của agent không kết nối được vào database này. Prompt chỉ nhận 10 lượt gần nhất (cắt theo lượt, không tách lời gọi tool khỏi kết quả của nó), bỏ các lượt bị từ chối, và kèm câu SQL gần nhất để xử lý câu hỏi tiếp. Ví dụ đã chạy: "Khối 10 năm nay có bao nhiêu học sinh nữ?", khởi động lại API, rồi "Còn khối 11 thì sao?": agent giữ điều kiện năm học và giới tính, chỉ đổi khối.
+
+**Tracing và logging.** Trace LangSmith cho thấy từng node, lời gọi LLM, SQL trước và sau validator, thời gian chạy SQL; span database chỉ ghi số dòng, không ghi dữ liệu học sinh. Log JSON ghi mỗi câu hỏi một dòng: người hỏi, ý định, trạng thái, mã lỗi, SQL, số dòng, số lần sửa SQL, thời gian xử lý; các trường dạng mật khẩu, token, API key bị che trước khi ghi.
