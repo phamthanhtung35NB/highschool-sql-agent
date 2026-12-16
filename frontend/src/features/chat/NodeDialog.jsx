@@ -1,0 +1,254 @@
+import { useEffect, useRef } from 'react';
+
+import { SqlBlock } from './ResultParts';
+import { DetailList, KIND_LABELS, Message, StateView, ToolCalls, ms, stepLabel } from './TraceParts';
+
+// Dialog opened from a node of the trace: the whole graph on top (what ran is
+// highlighted), the runs in order, then everything about the selected run.
+
+const NODES = {
+  load_context: [65, 110],
+  guard: [200, 110],
+  agent: [370, 110],
+  tools: [530, 110],
+  respond: [370, 28],
+  help: [200, 200],
+  refuse: [450, 200],
+};
+
+// [from, to, svg path] — the edges of the compiled graph (app/agent/graph.py).
+const EDGES = [
+  ['load_context', 'guard', 'M120,110 L143,110'],
+  ['guard', 'agent', 'M255,110 L313,110'],
+  ['guard', 'help', 'M200,125 L200,183'],
+  ['guard', 'refuse', 'M232,125 L402,184'],
+  ['agent', 'tools', 'M425,103 Q450,84 473,103'],
+  ['tools', 'agent', 'M475,118 Q450,137 427,118'],
+  ['agent', 'respond', 'M370,95 L370,45'],
+  ['tools', 'refuse', 'M515,125 L468,183'],
+];
+
+function GraphDiagram({ path, selectedName, onPick }) {
+  const counts = {};
+  path.forEach((name) => (counts[name] = (counts[name] || 0) + 1));
+  const taken = new Set(path.slice(1).map((name, i) => `${path[i]}>${name}`));
+  return (
+    <svg className="graph-svg" viewBox="0 0 600 225" role="img" aria-label="Sơ đồ graph của agent">
+      <defs>
+        {['idle', 'taken'].map((kind) => (
+          <marker key={kind} id={`arrow-${kind}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" className={`graph-arrow graph-arrow--${kind}`} />
+          </marker>
+        ))}
+      </defs>
+      {EDGES.map(([from, to, d]) => {
+        const kind = taken.has(`${from}>${to}`) ? 'taken' : 'idle';
+        return <path key={`${from}>${to}`} d={d} className={`graph-edge graph-edge--${kind}`} markerEnd={`url(#arrow-${kind})`} />;
+      })}
+      {Object.entries(NODES).map(([name, [x, y]]) => {
+        const ran = counts[name] > 0;
+        const classes = ['graph-node', ran ? 'graph-node--ran' : 'graph-node--idle', `graph-node--${name}`];
+        if (name === selectedName) classes.push('graph-node--selected');
+        return (
+          <g
+            key={name}
+            className={classes.join(' ')}
+            onClick={ran ? () => onPick(name) : undefined}
+            role={ran ? 'button' : undefined}
+            tabIndex={ran ? 0 : undefined}
+            onKeyDown={ran ? (e) => e.key === 'Enter' && onPick(name) : undefined}
+          >
+            <rect x={x - 55} y={y - 15} width="110" height="30" rx="8" />
+            <text x={x} y={y + 4} textAnchor="middle">
+              {name}
+            </text>
+            {counts[name] > 1 && (
+              <text x={x + 50} y={y - 18} textAnchor="end" className="graph-count">
+                ×{counts[name]}
+              </text>
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function LlmCall({ step, number, systemPrompt }) {
+  const { sent = [], tools = [], content, tool_calls: toolCalls } = step.detail;
+  const retry = step.name !== 'llm';
+  const metrics = {
+    tokens_in: step.detail.tokens_in,
+    tokens_out: step.detail.tokens_out,
+    load_ms: step.detail.load_ms,
+    prompt_ms: step.detail.prompt_ms,
+    generate_ms: step.detail.generate_ms,
+  };
+  return (
+    <section className={`llm-call${step.status === 'error' ? ' llm-call--error' : ''}`}>
+      <h4>
+        {retry ? 'Gọi lại model sau lời nhắc' : `Lời gọi model ${number}`}
+        <span className="muted small"> · {ms(step.duration_ms)}</span>
+      </h4>
+      <div className="llm-call__grid">
+        <div>
+          <h5>Gửi vào model ({sent.length} tin nhắn)</h5>
+          {tools.length > 0 && (
+            <div className="llm-tools small">
+              Tool được gắn:{' '}
+              {tools.map((t) => (
+                <code key={t}>{t}</code>
+              ))}
+            </div>
+          )}
+          <ul className="io-messages">
+            {sent.map((m, i) => (
+              <Message
+                key={i}
+                message={m}
+                systemPrompt={systemPrompt}
+                highlight={retry && i === sent.length - 1 && m.type === 'human'}
+              />
+            ))}
+          </ul>
+        </div>
+        <div>
+          <h5>Model trả về</h5>
+          {content && <div className="io-message io-message--ai io-message__text">{content}</div>}
+          <ToolCalls calls={toolCalls} />
+          {!content && !toolCalls?.length && <p className="muted small">Câu trả lời rỗng.</p>}
+          <DetailList values={metrics} />
+          {step.detail.error && <DetailList values={{ error: step.detail.error }} />}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ChildStep({ step }) {
+  const { sql, ...rest } = step.detail;
+  return (
+    <li className={`child-step${step.status === 'error' ? ' child-step--error' : ''}`}>
+      <div className="child-step__head">
+        <strong>{stepLabel(step)}</strong>
+        <span className="muted small">
+          {KIND_LABELS[step.kind]} · {ms(step.duration_ms)}
+        </span>
+      </div>
+      <DetailList values={rest} />
+      {sql && <SqlBlock sql={sql} label="SQL sau validator" open />}
+    </li>
+  );
+}
+
+export function NodeDialog({ trace, selected, onSelect, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+
+  const runs = trace.steps.map((step, index) => ({ step, index })).filter(({ step }) => step.kind === 'node');
+  const position = runs.findIndex((r) => r.index === selected);
+  const step = trace.steps[selected];
+  const children = trace.steps
+    .map((s, index) => ({ s, index }))
+    .filter(({ s }) => s.parent === selected);
+  const descendants = (parent) => trace.steps.filter((s) => s.parent === parent);
+  const llmCalls = children.filter(({ s }) => s.kind === 'llm');
+  const others = children.filter(({ s }) => s.kind !== 'llm');
+
+  function pick(name) {
+    const same = runs.filter((r) => r.step.name === name);
+    if (same.length === 0) return;
+    // Clicking the selected node again moves to its next run.
+    const next = step.name === name ? same.find((r) => r.index > selected) || same[0] : same[0];
+    onSelect(next.index);
+  }
+
+  return (
+    <dialog
+      ref={ref}
+      className="node-dialog"
+      onClose={onClose}
+      onClick={(e) => e.target === ref.current && ref.current.close()}
+    >
+      <header className="node-dialog__head">
+        <strong>Chi tiết node</strong>
+        <button type="button" className="ghost" onClick={() => ref.current.close()}>
+          Đóng
+        </button>
+      </header>
+
+      <div className="node-dialog__body">
+        <GraphDiagram path={trace.path} selectedName={step.name} onPick={pick} />
+
+        <div className="run-strip">
+          <button type="button" className="ghost" disabled={position <= 0} onClick={() => onSelect(runs[position - 1].index)}>
+            ←
+          </button>
+          <ol>
+            {runs.map((r, order) => (
+              <li key={r.index}>
+                <button
+                  type="button"
+                  className={`trace-node trace-node--${r.step.name}${r.index === selected ? ' active' : ''}${
+                    r.step.status === 'error' ? ' trace-node--error' : ''
+                  }`}
+                  onClick={() => onSelect(r.index)}
+                >
+                  <span className="trace-node__count">{order + 1}</span>
+                  {r.step.name}
+                </button>
+              </li>
+            ))}
+          </ol>
+          <button
+            type="button"
+            className="ghost"
+            disabled={position >= runs.length - 1}
+            onClick={() => onSelect(runs[position + 1].index)}
+          >
+            →
+          </button>
+        </div>
+
+        <h3 className="node-dialog__title">
+          #{position + 1} {step.name}
+          <span className="muted small">
+            {' '}
+            · bắt đầu ở {ms(step.start_ms)} · kéo dài {ms(step.duration_ms)}
+            {step.status === 'error' && ' · lỗi'}
+          </span>
+        </h3>
+
+        {llmCalls.map(({ s, index }, i) => (
+          <LlmCall key={index} step={s} number={i + 1} systemPrompt={trace.system_prompt} />
+        ))}
+
+        {others.length > 0 && (
+          <section className="trace-section">
+            <h4>Bước bên trong</h4>
+            <ul className="child-steps">
+              {others.map(({ s, index }) => (
+                <li key={index} className="child-group">
+                  <ul className="child-steps">
+                    <ChildStep step={s} />
+                    {descendants(index).map((d, i) => (
+                      <ChildStep key={i} step={d} />
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <div className="io-columns">
+          <StateView title="Input (state node nhận)" value={step.detail.input} />
+          <StateView title="Output (state node cập nhật)" value={step.detail.output} />
+        </div>
+      </div>
+    </dialog>
+  );
+}
