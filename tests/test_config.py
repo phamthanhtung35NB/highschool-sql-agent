@@ -26,6 +26,12 @@ llm:
       provider: gemini
       model: gemini-2.5-flash
       params: {temperature: 0}
+    fpt:
+      provider: openai
+      base_url: https://token-api.fpt.ai/v1
+      model: GLM-5.3-Flash
+      api_key_env: TEST_FPT_KEY
+      params: {temperature: 0}
 agent: {max_rows: 50, max_sql_retries: 2, history_turns: 6}
 logging: {level: DEBUG, file: null}
 tracing: {langsmith: false, project: demo}
@@ -102,3 +108,17 @@ def test_memory_schema_must_be_a_plain_name(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("MEMORY_DB_SCHEMA", "x; DROP SCHEMA public")
     with pytest.raises(ValueError):
         Settings()  # type: ignore[call-arg]
+
+def test_openai_compatible_profile_reads_its_key_from_the_named_variable(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_PROFILE", "fpt")
+    monkeypatch.setenv("TEST_FPT_KEY", "secret-key")
+    settings = Settings()  # type: ignore[call-arg]
+    assert settings.llm_provider == "openai"
+    assert settings.openai_base_url == "https://token-api.fpt.ai/v1"
+    assert settings.openai_model == "GLM-5.3-Flash"
+    assert settings.openai_api_key is not None
+    assert settings.openai_api_key.get_secret_value() == "secret-key"
+    label = settings.llm_label()
+    assert label.startswith("fpt: openai-compatible GLM-5.3-Flash") and "secret-key" not in label

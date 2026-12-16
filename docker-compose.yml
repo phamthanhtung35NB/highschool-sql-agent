@@ -48,6 +48,7 @@ services:
       MEMORY_DB_PASSWORD: ${MEMORY_DB_PASSWORD:?}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      FPT_API_KEY: ${FPT_API_KEY:-}
       LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
       # Non-secret settings and LLM profiles come from the mounted config/config.yaml.
       LLM_PROFILE: ${LLM_PROFILE:-}
