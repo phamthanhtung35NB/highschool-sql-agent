@@ -1,18 +1,28 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 import { fetchJson, getToken, setToken } from '@/config/api';
+import { DEMO_ACCOUNTS, DEMO_PASSWORD } from '@/config/demo';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(Boolean(getToken()));
+  const [loading, setLoading] = useState(true);
 
   const loadMe = useCallback(async () => {
     if (!getToken()) {
-      setUser(null);
-      setLoading(false);
-      return;
+      try {
+        const defaultAccount = DEMO_ACCOUNTS[0];
+        const data = await fetchJson('/auth/login', {
+          method: 'POST',
+          body: { username: defaultAccount.username, password: DEMO_PASSWORD },
+        });
+        setToken(data.access_token);
+      } catch {
+        setUser(null);
+        setLoading(false);
+        return;
+      }
     }
     try {
       setUser(await fetchJson('/me'));

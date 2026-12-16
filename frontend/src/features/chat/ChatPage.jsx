@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { ROLE_LABELS, SUGGESTIONS } from '@/config/demo';
+import { DEMO_ACCOUNTS, DEMO_PASSWORD, ROLE_LABELS, SUGGESTIONS } from '@/config/demo';
 import { useAuth } from '@/context/AuthContext';
 import { formatSeconds } from '@/utils/format';
 
@@ -25,7 +25,8 @@ function Waiting({ startedAt, onCancel }) {
 }
 
 export default function ChatPage() {
-  const { user, logout } = useAuth();
+  const { user, login } = useAuth();
+  const [switching, setSwitching] = useState(false);
   const [sessions, setSessions] = useState([]);
   const [sessionId, setSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -147,9 +148,37 @@ export default function ChatPage() {
             </div>
             <div className="muted small">{user.scope}</div>
           </div>
-          <button type="button" className="ghost" onClick={logout}>
-            Đổi vai trò
-          </button>
+          <div className="chat__actions">
+            <label className="role-switcher">
+              <span className="muted small">Vai trò:</span>
+              <select
+                className="role-select"
+                aria-label="Đổi vai trò tài khoản"
+                value={user.username}
+                disabled={switching}
+                onChange={async (e) => {
+                  const nextUsername = e.target.value;
+                  if (nextUsername === user.username) return;
+                  pending?.controller.abort();
+                  setSwitching(true);
+                  setError('');
+                  try {
+                    await login(nextUsername, DEMO_PASSWORD);
+                  } catch (err) {
+                    setError(err.message);
+                  } finally {
+                    setSwitching(false);
+                  }
+                }}
+              >
+                {DEMO_ACCOUNTS.map((acc) => (
+                  <option key={acc.username} value={acc.username}>
+                    {acc.title} ({acc.username})
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         </header>
 
         <section className="messages">
