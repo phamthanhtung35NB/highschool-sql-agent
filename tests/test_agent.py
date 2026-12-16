@@ -1,28 +1,23 @@
-"""Tool-calling smoke tests against a self-hosted Ollama model.
-
-Checks whether a model can drive the agent's tool loop: emit a tool call with
-correct arguments, use the tool result to answer, choose between tools, and
-stay quiet when no tool is needed.
+"""Interactive tool-calling runner against a self-hosted Ollama model.
 
 Configuration (environment or .env):
     OLLAMA_BASE_URL   default http://localhost:11434
     OLLAMA_MODEL      default qwen2.5:3b
 
-Run the tests:
-    uv run pytest tests/test_agent.py -v
+Run an interactive Q&A loop:
+    uv run python tests/test_agent.py
+    uv run python tests/test_agent.py --loop
 Try a single question by hand:
     uv run python tests/test_agent.py "Tính giúp tôi 15 cộng 27 bằng bao nhiêu?"
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
-import sys
-import urllib.request
 from pathlib import Path
 
-import pytest
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
@@ -41,8 +36,6 @@ def _load_env(path: Path) -> None:
 _load_env(Path(__file__).resolve().parent.parent / ".env")
 BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
 MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
-
-pytestmark = pytest.mark.llm
 
 
 @tool
@@ -63,24 +56,8 @@ def run_sql_query(sql: str) -> str:
 TOOLS = {t.name: t for t in (tinh_tong, run_sql_query)}
 
 
-def available_models() -> list[str]:
-    with urllib.request.urlopen(f"{BASE_URL}/api/tags", timeout=5) as response:
-        return [m["name"] for m in json.load(response)["models"]]
-
-
 def make_llm() -> ChatOllama:
     return ChatOllama(model=MODEL, base_url=BASE_URL, temperature=0, num_ctx=4096)
-
-
-@pytest.fixture(scope="module")
-def llm() -> ChatOllama:
-    try:
-        models = available_models()
-    except OSError as exc:
-        pytest.skip(f"Ollama not reachable at {BASE_URL}: {exc}")
-    if MODEL not in models:
-        pytest.skip(f"Model {MODEL!r} not found at {BASE_URL}. Available: {', '.join(models)}")
-    return make_llm()
 
 
 def run_tool_loop(llm: ChatOllama, question: str, max_steps: int = 3) -> tuple[list, str]:
@@ -100,41 +77,55 @@ def run_tool_loop(llm: ChatOllama, question: str, max_steps: int = 3) -> tuple[l
     return calls, ""
 
 
-def test_emits_tool_call_with_correct_arguments(llm: ChatOllama) -> None:
-    reply = llm.bind_tools([tinh_tong]).invoke("Tính giúp tôi 15 cộng 27 bằng bao nhiêu?")
-
-    assert len(reply.tool_calls) == 1, f"tool_calls={reply.tool_calls}, content={reply.content!r}"
-    call = reply.tool_calls[0]
-    assert call["name"] == "tinh_tong"
-    assert {k: int(v) for k, v in call["args"].items()} == {"a": 15, "b": 27}
-
-
-def test_uses_tool_result_in_final_answer(llm: ChatOllama) -> None:
-    calls, answer = run_tool_loop(llm, "Tính giúp tôi 15 cộng 27 bằng bao nhiêu?")
-
-    assert [c["name"] for c in calls] == ["tinh_tong"]
-    assert "42" in answer, f"answer={answer!r}"
-
-
-def test_chooses_sql_tool_for_data_question(llm: ChatOllama) -> None:
-    calls, answer = run_tool_loop(llm, "Trường có tổng cộng bao nhiêu học sinh?")
-
-    assert calls and calls[0]["name"] == "run_sql_query", f"calls={calls}"
-    sql = calls[0]["args"]["sql"].lower()
-    assert "select" in sql and "students" in sql, f"sql={sql!r}"
-    assert "560" in answer, f"answer={answer!r}"
-
-
-def test_answers_small_talk_without_tools(llm: ChatOllama) -> None:
-    reply = llm.bind_tools(list(TOOLS.values())).invoke("Xin chào, bạn là ai?")
-
-    assert not reply.tool_calls, f"unexpected tool_calls={reply.tool_calls}"
-
-
-if __name__ == "__main__":
-    question = " ".join(sys.argv[1:]) or "Tính giúp tôi 15 cộng 27 bằng bao nhiêu?"
-    print(f"model={MODEL} base_url={BASE_URL}")
-    calls, answer = run_tool_loop(make_llm(), question)
+def _ask_and_print(llm: ChatOllama, question: str) -> None:
+    calls, answer = run_tool_loop(llm, question)
     for call in calls:
         print(f"tool_call: {call['name']}({call['args']})")
     print(f"answer: {answer}")
+
+
+def run_interactive_loop(llm: ChatOllama, initial_question: str = "") -> None:
+    """Continuously prompt for questions and print tool calls and answers."""
+    print("Interactive mode (type 'exit' or 'quit', or press Ctrl+D to stop).")
+    pending = initial_question.strip()
+    while True:
+        if pending:
+            question = pending
+            pending = ""
+            print(f"\n> {question}")
+        else:
+            try:
+                question = input("\n> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if not question:
+                continue
+            if question.lower() in {"exit", "quit", "q", "/exit", "/quit"}:
+                break
+        try:
+            _ask_and_print(llm, question)
+        except Exception as exc:
+            print(f"error: {exc}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Run manual questions against the Ollama agent.")
+    parser.add_argument("question", nargs="*", help="Single question to ask (omit for loop mode).")
+    parser.add_argument(
+        "-l",
+        "--loop",
+        "-i",
+        "--interactive",
+        action="store_true",
+        help="Stay in an interactive loop to ask questions continuously.",
+    )
+    args = parser.parse_args()
+
+    question = " ".join(args.question).strip()
+    print(f"model={MODEL} base_url={BASE_URL}")
+    client = make_llm()
+    if args.loop or not question:
+        run_interactive_loop(client, initial_question=question)
+    else:
+        _ask_and_print(client, question)

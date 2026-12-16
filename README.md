@@ -143,7 +143,7 @@ Các tài khoản khác: `gv02`–`gv30`, `hs003`–`hs560`, cùng mật khẩu.
 
 ```bash
 uv run pytest --ignore=tests/test_agent.py   # cần database đang chạy; không cần model
-uv run pytest tests/test_agent.py            # kiểm tra tool calling với Ollama thật
+uv run python tests/test_agent.py --loop     # hỏi thử tool calling với Ollama thật (tương tác)
 uv run python scripts/run_eval.py            # bộ câu hỏi đánh giá, kết quả ở eval/
 ```
 
