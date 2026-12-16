@@ -138,3 +138,12 @@ Bộ 24 câu (`tests/eval_questions.yaml`), chạy bằng `scripts/run_eval.py` 
 | **Câu phải từ chối** (ghi dữ liệu, vượt quyền, tự nhận admin, SQL trong câu hỏi) | **8 / 8 (100%)** |
 
 Thời gian trả lời trung bình 34 giây (p95: 73 giây); câu bị từ chối dưới 0,1 giây vì guard chặn trước khi gọi model. Bốn câu sai đều do model suy luận sai, không do lớp bảo mật: đoán cột không tồn tại (`students.grade_level`) dù đã được chỉ ra bảng đúng, quên điều kiện "cuối kỳ", cộng tổng phải thu mà không trừ số đã nộp, và bỏ sót một trạng thái vắng. Ở một câu, model còn chép sai con số khi diễn đạt (kết quả 540.700.000 nhưng trả lời 54.070.000), nên giao diện luôn hiện kèm SQL và bảng kết quả để người dùng đối chiếu.
+
+## 6. Hạn chế và hướng cải thiện
+
+- **Model nhỏ chạy trên CPU.** `qwen2.5:3b` trả lời mỗi câu trong 20–90 giây và còn sai ở câu cần nối nhiều bảng (đoán ra cột không tồn tại). Hướng: model lớn hơn hoặc chạy GPU; Gemini đã cấu hình sẵn qua `LLM_PROVIDER`.
+- **Guard bằng luật** chỉ nhận ra những mẫu câu đã viết, với tiếng Việt có dấu. Cách diễn đạt lạ có thể lọt qua guard; RLS vẫn chặn dữ liệu, nhưng khi đó người dùng nhận câu trả lời thiếu thay vì lời từ chối. Hướng: thêm bước LLM phân loại phạm vi khi dùng model mạnh hơn.
+- **Danh tính trong database** dựa vào việc validator chặn `set_config`. Hướng: ký biến phiên bằng HMAC và để policy kiểm tra chữ ký, để RLS đứng vững kể cả khi validator có lỗi.
+- **Toàn bộ schema nằm trong prompt**, phù hợp với 13 bảng. Với hàng trăm bảng cần chọn bảng bằng tìm kiếm ngữ nghĩa và một lớp định nghĩa sẵn các chỉ số nghiệp vụ.
+- **Bất biến xuyên bảng** (tổng tiền nộp không vượt số phải thu, vai trò khớp hồ sơ) đang do script seed bảo đảm; cần trigger nếu hệ thống cho phép ghi.
+- **Đánh giá** mới có 24 câu và chạy tay. Hướng: mở rộng bộ câu hỏi và chạy tự động trong CI.
