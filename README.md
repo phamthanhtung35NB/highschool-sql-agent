@@ -118,6 +118,7 @@ Model được chọn bằng **profile**: mỗi profile ghi máy chạy model, t
 | `local-cpu` | Ollama trên máy này, chỉ CPU |
 | `laptop-gpu` | Ollama trên laptop có GPU (qua Tailscale) |
 | `gemini` | Google Gemini (`uv sync --extra gemini`, `GOOGLE_API_KEY` trong `.env`) |
+| `fpt` | FPT AI Marketplace, model GLM-5.3-Flash, khoảng 2 giây mỗi câu (`FPT_API_KEY` trong `.env`; tạo khóa ở trang *My API Keys* của marketplace và cho phép model đó) |
 
 ```bash
 # đổi hẳn: sửa `llm.profile` trong config/config.yaml; đổi tạm một lần chạy:
@@ -182,7 +183,7 @@ Bộ đánh giá (`tests/eval_questions.yaml`) chạy SQL của agent bằng đ�
 ## Cấu trúc thư mục
 
 ```text
-config/      config.yaml: profile LLM (CPU máy này, GPU laptop, Gemini) và cấu hình không bí mật
+config/      config.yaml: profile LLM (CPU máy này, GPU laptop, Gemini, FPT AI) và cấu hình không bí mật
 db/          schema, mô tả bảng, login theo vai trò, RLS, database agent_memory, seed
 app/
   agent/     graph LangGraph, state, hồ sơ người hỏi, tools, prompt

@@ -296,18 +296,19 @@ Span `postgres` chỉ ghi tên cột, số dòng và cờ bị cắt, **không g
 | Nơi | Chứa | Ví dụ |
 | --- | --- | --- |
 | `config/config.yaml` | Mọi thứ **không bí mật**: profile LLM, giới hạn của agent, thời hạn token, log, bật/tắt tracing | `llm.profile`, `agent.max_rows`, `logging.level` |
-| `.env` | **Bí mật** và cổng: mật khẩu database, `JWT_SECRET`, `GOOGLE_API_KEY`, `LANGSMITH_API_KEY` | không đưa vào git, không vào image |
+| `.env` | **Bí mật** và cổng: mật khẩu database, `JWT_SECRET`, `GOOGLE_API_KEY`, `FPT_API_KEY`, `LANGSMITH_API_KEY` | không đưa vào git, không vào image |
 | Biến môi trường | Ghi đè cả hai nguồn trên khi cần | `LLM_PROFILE=laptop-gpu` |
 
 Thứ tự ưu tiên: biến môi trường → `.env` → `config.yaml` → mặc định trong code (`app/config.py`). Biến rỗng được coi như không đặt.
 
-**Profile LLM.** Mỗi profile gồm `provider` (`ollama` hoặc `gemini`), `base_url` (máy chạy Ollama), `model` và `params`; `params` được truyền nguyên vẹn vào lớp chat model của LangChain (`temperature`, `num_ctx`, `top_p`, `top_k`, `num_predict`, `keep_alive`...). Có sẵn ba profile:
+**Profile LLM.** Mỗi profile gồm `provider` (`ollama`, `gemini` hoặc `openai`), `base_url`, `model` và `params`; `params` được truyền nguyên vẹn vào lớp chat model của LangChain (`temperature`, `num_ctx`, `top_p`, `top_k`, `num_predict`, `keep_alive`...). Provider `openai` dùng cho mọi API theo chuẩn OpenAI Chat Completions (`langchain-openai`); profile ghi **tên** biến chứa khóa (`api_key_env`), còn giá trị khóa nằm trong `.env`. Có sẵn bốn profile:
 
 | Profile | Chạy ở | Ghi chú |
 | --- | --- | --- |
 | `local-cpu` | Ollama trên máy chạy hệ thống, chỉ CPU | 20–90 giây mỗi câu |
 | `laptop-gpu` | Ollama trên laptop có GPU, qua Tailscale | `num_ctx` lớn hơn, giữ model trong bộ nhớ GPU (`keep_alive`) |
 | `gemini` | Google Gemini | Cần `uv sync --extra gemini` và `GOOGLE_API_KEY` |
+| `fpt` | FPT AI Marketplace (`https://mkp-api.fptcloud.com/v1`; khóa tạo ở *My API Keys* của marketplace không dùng được với `token-api.fpt.ai`), model `GLM-5.3-Flash` hoặc `GLM-5.2` | Cần `FPT_API_KEY`; model hỗ trợ gọi tool, mỗi câu khoảng 2 giây. Gửi câu hỏi và system prompt (schema, mô tả người hỏi) ra dịch vụ ngoài; kết quả truy vấn mà model đọc cũng đi ra ngoài |
 
 Đổi profile: sửa `llm.profile` hoặc đặt `LLM_PROFILE`; tên profile không có trong file thì ứng dụng báo lỗi kèm danh sách profile hợp lệ.
 
