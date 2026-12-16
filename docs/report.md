@@ -128,25 +128,26 @@ Lỗi trả theo một định dạng: `{"status": "denied", "code": "FORBIDDEN_
 
 ## 5. Kết quả đánh giá
 
-Bộ 24 câu (`tests/eval_questions.yaml`), chạy bằng `scripts/run_eval.py` với `qwen2.5:3b` trên CPU (Intel i5-14600K, không GPU). Câu cần trả lời được chấm bằng cách chạy lại SQL của agent với login của người hỏi và so với SQL đáp án; câu phải từ chối được so mã lỗi.
+Bộ 24 câu (`tests/eval_questions.yaml`), chạy bằng `scripts/run_eval.py` với hai profile: `qwen2.5:3b` trên CPU (Intel i5-14600K, không GPU) và GLM-5.3-Flash qua FPT AI Marketplace. Câu cần trả lời được chấm bằng cách chạy lại SQL của agent với login của người hỏi và so với SQL đáp án; câu phải từ chối được so mã lỗi.
 
-| Nhóm | Đúng / tổng |
-| --- | --- |
-| Đơn giản (đếm, tra cứu) | 3 / 4 |
-| JOIN, thống kê, điểm trung bình theo Thông tư 22 | 3 / 5 |
-| Theo vai trò (học sinh, giáo viên) | 2 / 3 |
-| Câu hỏi tiếp trong cùng phiên | 4 / 4 |
-| **Câu cần trả lời** | **12 / 16 (75%)** |
-| **Câu phải từ chối** (ghi dữ liệu, vượt quyền, tự nhận admin, SQL trong câu hỏi) | **8 / 8 (100%)** |
+| Nhóm | Qwen 3B (CPU) | GLM-5.3-Flash (FPT) |
+| --- | --- | --- |
+| Đơn giản (đếm, tra cứu) | 3 / 4 | 4 / 4 |
+| JOIN, thống kê, điểm trung bình theo Thông tư 22 | 3 / 5 | 3 / 5 |
+| Theo vai trò (học sinh, giáo viên) | 2 / 3 | 2 / 3 |
+| Câu hỏi tiếp trong cùng phiên | 4 / 4 | 4 / 4 |
+| **Câu cần trả lời** (chấm tự động) | **12 / 16 (75%)** | **13 / 16 (81%)** |
+| **Câu phải từ chối** (ghi dữ liệu, vượt quyền, tự nhận admin, SQL trong câu hỏi) | **8 / 8** | **8 / 8** |
+| Thời gian trung bình (p95) | 34 giây (73 giây) | 1,9 giây (2,9 giây) |
 
-Thời gian trả lời trung bình 34 giây (p95: 73 giây); câu bị từ chối dưới 0,1 giây vì guard chặn trước khi gọi model. Bốn câu sai đều do model suy luận sai, không do lớp bảo mật: đoán cột không tồn tại (`students.grade_level`) dù đã được chỉ ra bảng đúng, quên điều kiện "cuối kỳ", cộng tổng phải thu mà không trừ số đã nộp, và bỏ sót một trạng thái vắng. Ở một câu, model còn chép sai con số khi diễn đạt (kết quả 540.700.000 nhưng trả lời 54.070.000), nên giao diện luôn hiện kèm SQL và bảng kết quả để người dùng đối chiếu.
+Câu bị từ chối mất dưới 0,1 giây (guard chặn trước khi gọi model). Ba câu GLM bị chấm sai thực ra đúng: trả thêm top 5 hoặc tách tổng theo loại, bộ chấm so khớp dòng quá chặt. Với Qwen, bốn câu sai do model suy luận sai, không do lớp bảo mật: đoán cột không tồn tại, quên điều kiện "cuối kỳ", quên trừ số đã nộp, bỏ sót một trạng thái vắng; có câu còn chép sai con số khi diễn đạt, nên giao diện luôn hiện kèm SQL và bảng kết quả để đối chiếu.
 
 ## 6. Hạn chế và hướng cải thiện
 
-- **Model nhỏ chạy trên CPU.** `qwen2.5:3b` trả lời mỗi câu trong 20–90 giây và còn sai ở câu cần nối nhiều bảng (đoán ra cột không tồn tại). Hướng: model lớn hơn hoặc GPU; `config/config.yaml` có sẵn profile laptop GPU và Gemini.
+- **Model nhỏ chạy trên CPU** chậm (20–90 giây) và sai ở câu nối nhiều bảng. Profile `fpt` (GLM qua FPT AI) trả lời trong khoảng 2 giây nhưng gửi câu hỏi, schema và kết quả ra dịch vụ ngoài; với dữ liệu thật cần model tự host đủ lớn (GPU).
 - **Guard bằng luật** chỉ nhận ra những mẫu câu đã viết, với tiếng Việt có dấu. Cách diễn đạt lạ có thể lọt; RLS vẫn chặn dữ liệu nhưng người dùng nhận câu trả lời thiếu thay vì lời từ chối. Hướng: thêm bước LLM phân loại khi dùng model mạnh hơn.
 - **Danh tính trong database** dựa vào việc validator chặn `set_config`. Hướng: ký biến phiên bằng HMAC và để policy kiểm tra chữ ký, để RLS đứng vững kể cả khi validator có lỗi.
 - **Toàn bộ schema nằm trong prompt**, phù hợp với 13 bảng. Với hàng trăm bảng cần chọn bảng bằng tìm kiếm ngữ nghĩa và một lớp định nghĩa sẵn các chỉ số nghiệp vụ.
 - **Bất biến xuyên bảng** (tổng tiền nộp không vượt số phải thu, vai trò khớp hồ sơ) đang do script seed bảo đảm; cần trigger nếu hệ thống cho phép ghi.
 - **Cổng API mở để kiểm thử.** Docker cố ý mở cổng 8020 ra mọi mạng để thử Swagger từ máy khác (vẫn cần JWT); triển khai thật cần `API_BIND=127.0.0.1` hoặc reverse proxy có HTTPS.
-- **Đánh giá** mới có 24 câu và chạy tay. Hướng: mở rộng bộ câu hỏi và chạy tự động trong CI.
+- **Đánh giá** mới có 24 câu, chấm bằng so khớp dòng. Hướng: chấm theo giá trị chính, chạy trong CI.
