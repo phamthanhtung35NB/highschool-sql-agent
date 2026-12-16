@@ -15,7 +15,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.config import ROLES, Role, Settings, get_settings
 
 _ALGORITHM = "HS256"
-_bearer = HTTPBearer(auto_error=False)
+_bearer = HTTPBearer(
+    auto_error=False,
+    scheme_name="JWT",
+    description="Token nhận từ `POST /auth/login` (chỉ dán token, không cần chữ `Bearer`).",
+)
 
 # Same cost as a real check, so a wrong username takes as long as a wrong password.
 _DUMMY_HASH = bcrypt.hashpw(b"not-a-real-password", bcrypt.gensalt()).decode()
