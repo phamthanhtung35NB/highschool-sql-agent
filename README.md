@@ -107,6 +107,18 @@ cd frontend && npm install && npm run dev
 
 Database mở ở cổng `5440`, API ở `8020`, giao diện ở `5173`. Đổi `DB_PORT` trong `.env` nếu cổng đã bị dùng. Script khởi tạo database chỉ chạy khi volume trống; muốn làm lại từ đầu: `docker compose down -v`, rồi `docker compose up -d` và seed lại.
 
+### Chạy toàn bộ bằng Docker
+
+Cần Docker và Ollama trên máy (đã `ollama pull qwen2.5:3b`); không cần cài Python hay Node.
+
+```bash
+cp .env.example .env                          # điền mật khẩu và JWT_SECRET như bước 1
+docker compose up -d --build                  # database, API (cổng 8020), giao diện (cổng 8030)
+docker compose --profile seed run --rm seed   # nạp dữ liệu mẫu, chỉ lần đầu
+```
+
+Mở `http://localhost:8030`, chọn một tài khoản demo. Container API gọi Ollama trên máy qua `host.docker.internal:11434` (đổi bằng `OLLAMA_DOCKER_URL`). Xem log từng câu hỏi: `docker compose logs -f api`.
+
 ### Cách dùng khác
 
 ```bash
