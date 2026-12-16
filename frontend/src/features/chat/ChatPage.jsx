@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { formatSeconds } from '@/utils/format';
 
 import { chatApi } from './api';
+import { LogPanel } from './LogPanel';
 import { ResultCard } from './ResultParts';
 
 function Waiting({ startedAt, onCancel }) {
@@ -27,9 +28,11 @@ function Waiting({ startedAt, onCancel }) {
 export default function ChatPage() {
   const { user, login } = useAuth();
   const [switching, setSwitching] = useState(false);
+  const [showLogs, setShowLogs] = useState(true);
   const [sessions, setSessions] = useState([]);
   const [sessionId, setSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [selectedTurn, setSelectedTurn] = useState(null); // null: the latest turn
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(null); // { question, startedAt, controller }
   const [error, setError] = useState('');
@@ -46,11 +49,13 @@ export default function ChatPage() {
   const newSession = useCallback(() => {
     setSessionId(null);
     setMessages([]);
+    setSelectedTurn(null);
     setError('');
   }, []);
 
   const openSession = useCallback(async (id) => {
     setSessionId(id);
+    setSelectedTurn(null);
     setError('');
     try {
       setMessages(await chatApi.messages(id));
@@ -79,7 +84,6 @@ export default function ChatPage() {
   // Sessions without questions (older versions created them up front) stay hidden.
   const visibleSessions = sessions.filter((s) => s.message_count > 0 || s.session_id === sessionId);
 
-
   async function ask(question) {
     const text = question.trim();
     if (!text || pending) return;
@@ -95,6 +99,7 @@ export default function ChatPage() {
       }
       const result = await chatApi.ask(id, text, controller.signal);
       setMessages((current) => [...current, { question: text, result }]);
+      setSelectedTurn(null);
       refreshSessions();
     } catch (err) {
       setError(err.message);
@@ -105,7 +110,7 @@ export default function ChatPage() {
   }
 
   return (
-    <div className="chat-layout">
+    <div className={showLogs ? 'chat-layout chat-layout--with-logs' : 'chat-layout'}>
       <aside className="sidebar">
         <button
           type="button"
@@ -178,6 +183,13 @@ export default function ChatPage() {
                 ))}
               </select>
             </label>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setShowLogs((prev) => !prev)}
+            >
+              {showLogs ? 'Ẩn log' : 'Xem log'}
+            </button>
           </div>
         </header>
 
@@ -190,7 +202,18 @@ export default function ChatPage() {
           )}
           {messages.map((m, i) => (
             <article key={i} className="exchange">
-              <div className="bubble bubble--question">{m.question}</div>
+              <button
+                type="button"
+                className={
+                  showLogs && i === (selectedTurn ?? messages.length - 1)
+                    ? 'bubble bubble--question bubble--traced'
+                    : 'bubble bubble--question'
+                }
+                title={showLogs ? 'Xem trace của lượt này' : undefined}
+                onClick={() => setSelectedTurn(i)}
+              >
+                {m.question}
+              </button>
               <ResultCard result={m.result} />
             </article>
           ))}
@@ -238,6 +261,15 @@ export default function ChatPage() {
           </form>
         </footer>
       </main>
+
+      {showLogs && (
+        <LogPanel
+          messages={messages}
+          pending={pending}
+          selected={selectedTurn}
+          onSelect={setSelectedTurn}
+        />
+      )}
     </div>
   );
 }
