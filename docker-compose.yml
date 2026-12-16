@@ -59,11 +59,14 @@ services:
       # Edit config/config.yaml, then `docker compose restart api`; no rebuild needed.
       - ./config:/app/config:ro
     ports:
-      - "127.0.0.1:${API_PORT:-8020}:8000"
+      # Opened on all interfaces on purpose, so the API (Swagger at /docs) can be
+      # tested from other machines. Set API_BIND=127.0.0.1 in .env to close it.
+      - "${API_BIND:-0.0.0.0}:${API_PORT:-8020}:8000"
     depends_on:
       db:
         condition: service_healthy
     restart: unless-stopped
+
 
   # Web UI: static build served by nginx, which proxies /api to the api service.
   web:
