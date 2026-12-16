@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 import psycopg
+from langsmith import traceable
 from psycopg import errors
 from psycopg_pool import ConnectionPool
 
@@ -59,6 +60,13 @@ def map_error(exc: psycopg.Error) -> AgentError:
     raise exc
 
 
+def _trace_result(result: Any) -> dict[str, Any]:
+    """What a trace shows of a query result: its shape, not the rows."""
+    if isinstance(result, QueryResult):
+        return {"columns": result.columns, "rows": len(result.rows), "truncated": result.truncated}
+    return {"output": str(result)[:200]}
+
+
 class Database:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -76,6 +84,12 @@ class Database:
             )
         return self._pools[role]
 
+    @traceable(
+        run_type="tool",
+        name="postgres",
+        process_inputs=lambda i: {k: i.get(k) for k in ("role", "user_id", "sql", "params")},
+        process_outputs=_trace_result,
+    )
     def run_readonly(
         self,
         role: Role,
