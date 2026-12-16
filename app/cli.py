@@ -55,8 +55,7 @@ def main() -> None:
     agent = Agent(checkpointer=InMemorySaver())
     thread = str(uuid.uuid4())
     settings = agent.settings
-    model = settings.ollama_model if settings.llm_provider == "ollama" else settings.gemini_model
-    print(f"user={args.user} role={role} llm={settings.llm_provider}:{model}")
+    print(f"user={args.user} role={role} llm={settings.llm_label()}")
     try:
         if args.question:
             show(agent.ask(" ".join(args.question), user_id, role, thread))

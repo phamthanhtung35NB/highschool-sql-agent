@@ -1,0 +1,52 @@
+# Application settings that are not secret. Secrets (database passwords, JWT_SECRET,
+# API keys) stay in .env. Environment variables override the values here.
+# Path of this file: config/config.yaml, or set APP_CONFIG to use another file.
+
+llm:
+  # Profile in use. Override without editing: LLM_PROFILE=laptop-gpu
+  profile: laptop-gpu
+  profiles:
+    # Ollama on this machine, CPU only (Intel i5-14600K): 20-90 s per question.
+    local-cpu:
+      provider: ollama
+      base_url: http://localhost:11434
+      model: qwen2.5:3b
+      # Passed as-is to ChatOllama. Other keys it accepts: top_p, top_k, num_predict,
+      # repeat_penalty, seed, keep_alive (e.g. "30m"), ...
+      params:
+        temperature: 0      # deterministic SQL
+        num_ctx: 8192       # context window, in tokens (the prompt is ~3k)
+    # Ollama on the laptop with an NVIDIA GPU, reached over Tailscale.
+    # After `ollama pull qwen2.5:7b` on the laptop, switch the model to it.
+    laptop-gpu:
+      provider: ollama
+      base_url: http://100.102.180.34:11434
+      model: qwen2.5:3b
+      params:
+        temperature: 0
+        num_ctx: 16384
+        keep_alive: 30m     # keep the model in GPU memory between questions
+    # Google Gemini (needs `uv sync --extra gemini` and GOOGLE_API_KEY in .env).
+    # Passed to ChatGoogleGenerativeAI: temperature, top_p, top_k, max_output_tokens, ...
+    gemini:
+      provider: gemini
+      model: gemini-2.5-flash
+      params:
+        temperature: 0
+
+agent:
+  max_rows: 100         # rows returned to the model per query
+  max_sql_retries: 3    # attempts to fix a failing query
+  history_turns: 10     # conversation turns kept in the prompt
+
+api:
+  jwt_expire_minutes: 480
+  cors_origins: ""      # comma-separated; empty when the UI is served from the same origin
+
+logging:
+  level: INFO
+  file: logs/app.log
+
+tracing:
+  langsmith: true       # needs LANGSMITH_API_KEY in .env
+  project: highschool-sql-agent

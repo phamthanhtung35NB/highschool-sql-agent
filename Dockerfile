@@ -16,6 +16,8 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
+# Default settings; docker compose mounts ./config over it.
+COPY config ./config
 COPY db/seed.py ./db/seed.py
 
 ENV PATH="/app/.venv/bin:$PATH"

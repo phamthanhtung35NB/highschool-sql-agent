@@ -125,7 +125,7 @@ def main() -> int:
     users = lookup_users({i["user"] for i in items})
     settings = get_settings()
     agent = Agent(checkpointer=InMemorySaver())
-    model = settings.ollama_model if settings.llm_provider == "ollama" else settings.gemini_model
+    model = settings.llm_label()
 
     threads: dict[str, str] = {}
     records = []
