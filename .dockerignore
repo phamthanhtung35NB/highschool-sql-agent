@@ -1,0 +1,17 @@
+# Only what the API image needs; never secrets or local state.
+.env
+.env.*
+.git
+.venv
+scratch
+CLAUDE.md
+.claude
+frontend
+notebooks
+docs
+tests
+eval
+logs
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
