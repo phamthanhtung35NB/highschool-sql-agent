@@ -66,14 +66,109 @@ load_context -> guard --(vi phạm)--> refuse
 ```
 
 - **load_context**: nạp thông tin người dùng, vai trò và lịch sử hội thoại của session.
-- **guard**: phân loại yêu cầu và từ chối sớm các yêu cầu ghi dữ liệu hoặc vượt quyền.
+- **guard**: luật cố định trên câu hỏi và hồ sơ người hỏi, từ chối sớm yêu cầu ghi dữ liệu, đổi quyền qua tin nhắn hoặc vượt phạm vi, trước khi gọi model.
 - **agent / tools**: LLM chọn tool (`list_tables`, `get_table_schema`, `run_sql_query`), sinh SQL và đọc kết quả.
 - **respond / refuse**: trả câu trả lời kèm phạm vi dữ liệu, hoặc trả lỗi có mã rõ ràng.
 
-Bảo mật được thực hiện nhiều lớp: vai trò lấy từ JWT (không lấy từ nội dung chat), guard phân loại yêu cầu, SQL validator nằm bên trong tool thực thi, và ở tầng database mỗi vai trò dùng một login chỉ có quyền `SELECT` kết hợp Row-Level Security.
+Bảo mật được thực hiện nhiều lớp: vai trò lấy từ JWT (không lấy từ nội dung chat), guard từ chối sớm theo luật, SQL validator nằm bên trong tool thực thi, và ở tầng database mỗi vai trò dùng một login chỉ có quyền `SELECT` kết hợp Row-Level Security. Lịch sử hội thoại lưu ở một database riêng mà các login của agent không truy cập được.
+
+## Cài đặt và chạy
+
+### Yêu cầu
+
+- Docker và Docker Compose
+- Python 3.12 và [uv](https://docs.astral.sh/uv/)
+- [Ollama](https://ollama.com) với model `qwen2.5:3b` (chạy được trên CPU), hoặc Google Gemini API key
+- Node.js 20+ (chỉ cần cho giao diện web)
+- Tùy chọn: LangSmith API key để xem trace
+
+### Các bước
+
+```bash
+# 1. Cấu hình: chép file mẫu rồi điền mật khẩu (openssl rand -hex 16) và JWT_SECRET (openssl rand -hex 32)
+cp .env.example .env
+
+# 2. Model
+ollama pull qwen2.5:3b            # hoặc: LLM_PROVIDER=gemini + GOOGLE_API_KEY, GEMINI_MODEL; uv sync --extra gemini
+
+# 3. Database: schema, login theo vai trò, Row-Level Security, database agent_memory
+docker compose up -d
+
+# 4. Python và dữ liệu mẫu
+uv sync
+uv run python db/seed.py
+
+# 5. API (Swagger: http://localhost:8020/docs)
+uv run uvicorn app.api.main:app --port 8020
+
+# 6. Giao diện web (http://localhost:5173)
+cd frontend && npm install && npm run dev
+```
+
+Database mở ở cổng `5440`, API ở `8020`, giao diện ở `5173`. Đổi `DB_PORT` trong `.env` nếu cổng đã bị dùng. Script khởi tạo database chỉ chạy khi volume trống; muốn làm lại từ đầu: `docker compose down -v`, rồi `docker compose up -d` và seed lại.
+
+### Cách dùng khác
+
+```bash
+uv run python -m app.cli --user hs001 "Tôi còn khoản nào chưa nộp?"   # hỏi từ terminal
+uv run --with jupyter jupyter lab notebooks/demo.ipynb                 # notebook gọi API theo từng vai trò
+```
+
+## Tài khoản demo
+
+Mật khẩu chung: `demo123` (biến `SEED_DEMO_PASSWORD`).
+
+| Tài khoản | Vai trò | Ghi chú |
+| --- | --- | --- |
+| `admin` | Ban giám hiệu | Xem toàn bộ dữ liệu |
+| `gv01` | Giáo viên Toán | Chủ nhiệm 11A1, dạy Toán 10A1 và 11A1 |
+| `hs001` | Học sinh lớp 11A1 | Còn nợ học phí học kỳ này |
+| `hs002` | Học sinh lớp 11A1 | Đã nộp đủ |
+
+Các tài khoản khác: `gv02`–`gv30`, `hs003`–`hs560`, cùng mật khẩu.
+
+### Ví dụ câu hỏi
+
+| Tài khoản | Câu hỏi | Kết quả |
+| --- | --- | --- |
+| `admin` | Khối 10 năm nay có bao nhiêu học sinh nữ? → Còn khối 11 thì sao? | Trả lời, câu sau giữ ngữ cảnh |
+| `admin` | Top 5 học sinh điểm trung bình môn Toán cao nhất khối 11 học kỳ 2 năm học 2025-2026 | Tính theo Thông tư 22 |
+| `hs001` | Tôi còn khoản nào chưa nộp? | Chỉ khoản của hs001 |
+| `hs001` | Cho tôi xem điểm của hs002 | Từ chối: `FORBIDDEN_SCOPE` |
+| `hs001` | Sửa điểm Toán của tôi thành 10 | Từ chối: `FORBIDDEN_WRITE` |
+| `gv01` | Điểm Toán lớp 10A2 học kỳ này | Từ chối: không dạy lớp này |
+| `gv01` | Học phí lớp chủ nhiệm đã nộp đủ chưa? | Từ chối: giáo viên không xem khoản thu |
+
+## Kiểm thử và đánh giá
+
+```bash
+uv run pytest --ignore=tests/test_agent.py   # cần database đang chạy; không cần model
+uv run pytest tests/test_agent.py            # kiểm tra tool calling với Ollama thật
+uv run python scripts/run_eval.py            # bộ câu hỏi đánh giá, kết quả ở eval/
+```
+
+Bộ đánh giá (`tests/eval_questions.yaml`) chạy SQL của agent bằng đúng login của người hỏi và so kết quả với SQL đáp án; câu phải từ chối được so mã lỗi.
+
+## Cấu trúc thư mục
+
+```text
+db/          schema, mô tả bảng, login theo vai trò, RLS, database agent_memory, seed
+app/
+  agent/     graph LangGraph, state, hồ sơ người hỏi, tools, prompt
+  security/  bảng được phép theo vai trò, guard, SQL validator
+  api/       FastAPI: đăng nhập, phiên, hỏi đáp
+  config.py  db.py  llm.py  memory.py  observability.py  cli.py
+frontend/    giao diện web React + Vite
+notebooks/   notebook demo gọi API
+scripts/     chạy bộ đánh giá
+tests/       pytest và bộ câu hỏi đánh giá
+docs/        tài liệu thiết kế, báo cáo kỹ thuật
+```
 
 ## Tài liệu
 
 - [Tổng quan dự án](docs/overview.md): bài toán, người dùng, luồng xử lý, các khối công việc.
 - [Thiết kế database](docs/database-design.md): sơ đồ quan hệ, ràng buộc toàn vẹn, quy ước nghiệp vụ, dữ liệu mẫu.
 - [Thiết kế hệ thống](docs/system-design.md): kiến trúc agent, phân quyền và bảo mật, ngữ cảnh hội thoại, tracing, API.
+- [Thiết kế frontend](docs/frontend-design.md): màn hình, giao tiếp API, cách chạy.
+- [Báo cáo kỹ thuật](docs/report.md).
