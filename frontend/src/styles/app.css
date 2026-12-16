@@ -1,0 +1,92 @@
+/* ---- login ------------------------------------------------------------- */
+
+.login {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 48px 20px;
+}
+
+.login__head h1 {
+  margin: 0 0 6px;
+  font-size: 26px;
+}
+
+.login__head p {
+  margin: 0 0 32px;
+  color: var(--ink-soft);
+}
+
+.login__label {
+  font-size: 14px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-soft);
+  margin: 0 0 12px;
+}
+
+.role-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 14px;
+  margin-bottom: 36px;
+}
+
+.role-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 16px;
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow);
+  border-top: 4px solid var(--navy);
+  transition: transform 0.12s ease;
+}
+
+.role-card:hover:not(:disabled) {
+  transform: translateY(-2px);
+}
+
+.role-card--teacher {
+  border-top-color: var(--info);
+}
+
+.role-card--student {
+  border-top-color: var(--ok);
+}
+
+.role-card__badge {
+  align-self: flex-start;
+  font: 12px var(--mono);
+  background: var(--paper-soft);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.role-card__sub,
+.role-card__scope {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.role-card__wait {
+  font-size: 13px;
+  color: var(--info);
+}
+
+.login__form {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.login__form h2 {
+  grid-column: 1 / -1;
+}
+
+.login__error {
+  color: var(--danger);
+  margin-top: 16px;
+}
