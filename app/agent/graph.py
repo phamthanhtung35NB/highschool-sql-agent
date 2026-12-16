@@ -22,6 +22,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
 from app.agent.context import load_profile
+from app.agent.models import AgentResult, Profile
 from app.agent.prompts import NUDGE_AFTER_ERROR, NUDGE_NO_QUERY, build_system_prompt
 from app.agent.state import AgentState
 from app.agent.tools import SchemaCatalog, identity, make_tools
@@ -67,7 +68,8 @@ class Agent:
             "user_id": user_id,
             "role": role,
             "session_id": config.get("configurable", {}).get("thread_id"),
-            "profile": load_profile(self.db, role, user_id),
+            # Stored as a dict: the checkpointer persists the state.
+            "profile": load_profile(self.db, role, user_id).model_dump(),
             "intent": None,
             "retry_count": 0,
             "nudge_count": 0,
@@ -85,7 +87,8 @@ class Agent:
         humans = [m for m in state["messages"] if isinstance(m, HumanMessage)]
         question = str(humans[-1].content) if humans else ""
         previous = str(humans[-2].content) if len(humans) > 1 else ""
-        decision = check_request(question, state["role"], state["profile"], previous)
+        profile = Profile.model_validate(state["profile"])
+        decision = check_request(question, state["role"], profile, previous)
         if decision.error is not None:
             return {"intent": "refused", "error": decision.error.to_dict()}
         return {"intent": decision.intent}
@@ -93,7 +96,9 @@ class Agent:
     def agent(self, state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         schema = self.catalog.overview(state["role"], state["user_id"])
         system = SystemMessage(
-            build_system_prompt(state["profile"], schema, state.get("previous_sql"))
+            build_system_prompt(
+                Profile.model_validate(state["profile"]), schema, state.get("previous_sql")
+            )
         )
         history = [system, *prompt_history(state["messages"], self.settings.history_turns)]
         reply = self.llm.invoke(history, config)
@@ -248,7 +253,7 @@ class Agent:
         role: str,
         thread_id: str = "default",
         request_id: str | None = None,
-    ) -> dict:
+    ) -> AgentResult:
         """Answer one question and write one summary log line for it."""
         request_id = request_id or uuid.uuid4().hex
         config: RunnableConfig = {
@@ -280,12 +285,12 @@ class Agent:
             log.exception("agent failed", extra={"fields": summary})
             log_request(summary)
             raise
-        result = state["result"]
+        result = AgentResult.model_validate(state["result"])
         preview = state.get("last_preview") or {}
         summary.update(
             intent=state.get("intent"),
-            status=result.get("status"),
-            error_code=result.get("code"),
+            status=result.status,
+            error_code=result.code,
             sql=state.get("last_sql"),
             row_count=state.get("last_row_count"),
             truncated=preview.get("truncated"),

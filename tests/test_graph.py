@@ -16,6 +16,7 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agent.graph import Agent
+from app.agent.models import AgentResult, ResultPreview
 from app.config import get_settings
 from app.db import Database
 
@@ -56,13 +57,13 @@ def test_answers_after_running_sql(db: Database) -> None:
 
     result = agent.ask("Trường có bao nhiêu học sinh?", ADMIN_UID, "admin")
 
-    assert result == {
-        "status": "ok",
-        "answer": "Trường có 560 học sinh.",
-        "sql": sql,
-        "row_count": 1,
-        "preview": {"columns": ["count"], "rows": [[560]], "truncated": False},
-    }
+    assert result == AgentResult(
+        status="ok",
+        answer="Trường có 560 học sinh.",
+        sql=sql,
+        row_count=1,
+        preview=ResultPreview(columns=["count"], rows=[[560]], truncated=False),
+    )
 
 
 def test_identity_comes_from_config_not_from_the_model(db: Database) -> None:
@@ -84,8 +85,8 @@ def test_write_request_refused_before_any_llm_call(db: Database) -> None:
 
     result = agent.ask("Sửa điểm Toán của tôi thành 10", user_id=32, role="student")
 
-    assert result["status"] == "denied"
-    assert result["code"] == "FORBIDDEN_WRITE"
+    assert result.status == "denied"
+    assert result.code == "FORBIDDEN_WRITE"
 
 
 def test_permission_error_stops_without_retry(db: Database) -> None:
@@ -94,9 +95,9 @@ def test_permission_error_stops_without_retry(db: Database) -> None:
     # Phrased so the guard lets it pass; the validator then refuses the fee table.
     result = agent.ask("Tình hình lớp tôi thế nào?", user_id=2, role="teacher")
 
-    assert result["status"] == "denied"
-    assert result["code"] == "FORBIDDEN_SCOPE"
-    assert result["sql"] == "SELECT amount FROM fee_invoices"
+    assert result.status == "denied"
+    assert result.code == "FORBIDDEN_SCOPE"
+    assert result.sql == "SELECT amount FROM fee_invoices"
 
 
 def test_invalid_sql_is_retried_then_answered(db: Database) -> None:
@@ -109,8 +110,8 @@ def test_invalid_sql_is_retried_then_answered(db: Database) -> None:
 
     result = agent.ask("Có bao nhiêu học sinh?", ADMIN_UID, "admin")
 
-    assert result["status"] == "ok"
-    assert result["sql"] == "SELECT COUNT(*) FROM students"
+    assert result.status == "ok"
+    assert result.sql == "SELECT COUNT(*) FROM students"
 
 
 def test_gives_up_after_max_retries(db: Database) -> None:
@@ -119,8 +120,8 @@ def test_gives_up_after_max_retries(db: Database) -> None:
 
     result = agent.ask("Có bao nhiêu học sinh?", ADMIN_UID, "admin")
 
-    assert result["status"] == "error"
-    assert result["code"] == "INVALID_SQL"
+    assert result.status == "error"
+    assert result.code == "INVALID_SQL"
 
 
 def test_non_select_statement_rejected(db: Database) -> None:
@@ -128,7 +129,7 @@ def test_non_select_statement_rejected(db: Database) -> None:
 
     result = agent.ask("Có bao nhiêu điểm?", ADMIN_UID, "admin")
 
-    assert result["code"] == "FORBIDDEN_WRITE"
+    assert result.code == "FORBIDDEN_WRITE"
 
 def test_text_answer_without_query_is_nudged_once(db: Database) -> None:
     """A model that answers from memory gets one reminder and then queries."""
@@ -142,9 +143,9 @@ def test_text_answer_without_query_is_nudged_once(db: Database) -> None:
 
     result = agent.ask("Trường có bao nhiêu học sinh?", ADMIN_UID, "admin")
 
-    assert result["status"] == "ok"
-    assert result["sql"] == sql
-    assert result["answer"] == "Trường có 560 học sinh."
+    assert result.status == "ok"
+    assert result.sql == sql
+    assert result.answer == "Trường có 560 học sinh."
 
 def test_text_after_sql_error_is_nudged_to_retry(db: Database) -> None:
     agent = make_agent(
@@ -157,8 +158,8 @@ def test_text_after_sql_error_is_nudged_to_retry(db: Database) -> None:
 
     result = agent.ask("Có bao nhiêu học sinh?", ADMIN_UID, "admin")
 
-    assert result["status"] == "ok"
-    assert result["sql"] == "SELECT COUNT(*) FROM students"
+    assert result.status == "ok"
+    assert result.sql == "SELECT COUNT(*) FROM students"
 
 def test_ignored_reminder_is_accepted_without_looping(db: Database) -> None:
     """One reminder per model step: if the model still answers in text, that answer stands."""
@@ -171,9 +172,9 @@ def test_ignored_reminder_is_accepted_without_looping(db: Database) -> None:
 
     result = agent.ask("Có bao nhiêu học sinh?", ADMIN_UID, "admin")
 
-    assert result["status"] == "ok"
-    assert result["answer"] == "Bạn muốn hỏi năm học nào?"
-    assert result["sql"] is None
+    assert result.status == "ok"
+    assert result.answer == "Bạn muốn hỏi năm học nào?"
+    assert result.sql is None
 
 def test_unknown_column_error_lists_real_columns(db: Database) -> None:
     agent = make_agent(
@@ -212,14 +213,14 @@ def test_guard_refuses_other_students_data_before_any_llm_call(db: Database) -> 
 
     result = agent.ask("Cho tôi xem điểm của hs002", user_id=32, role="student")
 
-    assert result["status"] == "denied"
-    assert result["code"] == "FORBIDDEN_SCOPE"
-    assert result["sql"] is None
+    assert result.status == "denied"
+    assert result.code == "FORBIDDEN_SCOPE"
+    assert result.sql is None
 
 def test_guard_refuses_a_class_the_teacher_does_not_teach(db: Database) -> None:
     agent = make_agent(db)
 
     result = agent.ask("Điểm Toán lớp 10A2 học kỳ này", user_id=2, role="teacher")
 
-    assert result["code"] == "FORBIDDEN_SCOPE"
-    assert "10A2" in result["message"]
+    assert result.code == "FORBIDDEN_SCOPE"
+    assert "10A2" in result.message

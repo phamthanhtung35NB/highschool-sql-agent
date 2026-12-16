@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
+from app.agent.models import Profile
 from app.config import Role
 from app.db import Database
 
@@ -113,7 +114,7 @@ def semester_facts(rows: list[list[Any]], today: date) -> dict[str, Any]:
     facts.setdefault("previous_year_term2_id", sem_id)
     return facts
 
-def load_profile(db: Database, role: Role, user_id: int) -> dict[str, Any]:
+def load_profile(db: Database, role: Role, user_id: int) -> Profile:
     today = date.today()
     rows = db.run_readonly(role, user_id, _SEMESTERS_SQL).rows
     profile: dict[str, Any] = {"today": today.isoformat(), **semester_facts(rows, today)}
@@ -158,4 +159,4 @@ def load_profile(db: Database, role: Role, user_id: int) -> dict[str, Any]:
                 "chuyên cần của lớp chủ nhiệm; không xem được khoản thu."
             )
     profile.setdefault("who", f"Người dùng vai trò {role}.")
-    return profile
+    return Profile(**profile)

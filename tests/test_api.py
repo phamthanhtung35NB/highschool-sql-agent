@@ -12,6 +12,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from app.agent.models import AgentResult
 from app.api.main import app
 from app.config import get_settings
 
@@ -28,10 +29,9 @@ def client() -> Iterator[TestClient]:
 
             def fake_ask(
                 question: str, user_id: int, role: str, thread_id: str, request_id: str = ""
-            ) -> dict:
+            ) -> AgentResult:
                 calls.append((question, user_id, role, thread_id))
-                return {"status": "ok", "answer": f"echo: {question}", "sql": None,
-                        "row_count": None, "preview": None}
+                return AgentResult(status="ok", answer=f"echo: {question}")
 
             test_client.app.state.agent.ask = fake_ask
             test_client.calls = calls  # type: ignore[attr-defined]

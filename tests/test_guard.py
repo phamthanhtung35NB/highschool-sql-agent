@@ -8,22 +8,24 @@ from __future__ import annotations
 
 import pytest
 
+from app.agent.models import Profile, TeacherScope
 from app.errors import ErrorCode
 from app.security.guard import check_request
 
-YEARS = {"school_year": "2026-2027", "previous_school_year": "2025-2026"}
-ADMIN = {**YEARS}
-STUDENT = {**YEARS, "code": "HS0001", "class_name": "11A1"}
-TEACHER = {
+YEARS = {"today": "2026-12-16", "who": "test", "school_year": "2026-2027",
+         "previous_school_year": "2025-2026"}
+ADMIN = Profile(**YEARS)
+STUDENT = Profile(**YEARS, code="HS0001", class_name="11A1")
+TEACHER = Profile(
     **YEARS,
-    "scope": {
-        "homeroom": {"2025-2026": ["10A1"], "2026-2027": ["11A1"]},
-        "taught": {
+    scope=TeacherScope(
+        homeroom={"2025-2026": ["10A1"], "2026-2027": ["11A1"]},
+        taught={
             "2025-2026": {"10A1": ["MATH"], "11A1": ["MATH"]},
             "2026-2027": {"10A1": ["MATH"], "11A1": ["MATH"]},
         },
-    },
-}
+    ),
+)
 PROFILES = {"admin": ADMIN, "student": STUDENT, "teacher": TEACHER}
 
 def decide(role: str, question: str, previous: str = ""):

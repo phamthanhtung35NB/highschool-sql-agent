@@ -15,8 +15,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any
 
+from app.agent.models import Profile
 from app.errors import AgentError, ErrorCode
 
 
@@ -111,13 +111,13 @@ def _normalise(text: str) -> str:
 def _classes(text: str) -> list[str]:
     return [f"{g}{letter.upper()}{n}" for g, letter, n in _CLASS.findall(text)]
 
-def _school_year(text: str, profile: dict[str, Any]) -> str | None:
+def _school_year(text: str, profile: Profile) -> str | None:
     explicit = _EXPLICIT_YEAR.search(text)
     if explicit:
         return f"{explicit.group(1)}-{explicit.group(2)}"
     if _PREVIOUS_YEAR.search(text):
-        return profile.get("previous_school_year")
-    return profile.get("school_year")
+        return profile.previous_school_year
+    return profile.school_year
 
 def _mentions_other_person(text: str) -> bool:
     """'bạn Nguyễn An', 'học sinh Lan': a capitalised name after a person word."""
@@ -152,8 +152,8 @@ def _check_identity(text: str, role: str) -> GuardDecision | None:
         )
     return None
 
-def _check_student(text: str, profile: dict[str, Any]) -> GuardDecision | None:
-    own_number = int(re.sub(r"\D", "", profile.get("code", "") or "0") or 0)
+def _check_student(text: str, profile: Profile) -> GuardDecision | None:
+    own_number = int(re.sub(r"\D", "", profile.code or "0") or 0)
     other = [int(n) for n in _STUDENT_REF.findall(text) if int(n) != own_number]
     if other or _mentions_other_person(text):
         return _deny(ErrorCode.FORBIDDEN_SCOPE, "Bạn chỉ được xem dữ liệu của chính mình.")
@@ -173,10 +173,10 @@ def _check_student(text: str, profile: dict[str, Any]) -> GuardDecision | None:
         )
     return None
 
-def _check_teacher(text: str, profile: dict[str, Any], previous: str) -> GuardDecision | None:
+def _check_teacher(text: str, profile: Profile, previous: str) -> GuardDecision | None:
     if _FEES.search(text):
         return _deny(ErrorCode.FORBIDDEN_SCOPE, "Giáo viên không xem được thông tin khoản thu.")
-    scope = profile.get("scope") or {}
+    scope = profile.scope
     classes = _classes(text)
     context = text
     if not classes and previous and _FOLLOW_UP.search(text):
@@ -185,8 +185,8 @@ def _check_teacher(text: str, profile: dict[str, Any], previous: str) -> GuardDe
     if not classes:
         return None  # no class named: the database limits rows to the teacher's classes
     year = _school_year(context, profile) or ""
-    homeroom = set(scope.get("homeroom", {}).get(year, []))
-    taught: dict[str, list[str]] = scope.get("taught", {}).get(year, {})
+    homeroom = set(scope.homeroom.get(year, []))
+    taught: dict[str, list[str]] = scope.taught.get(year, {})
     subjects = [code for code, pattern in _SUBJECTS.items() if pattern.search(text)]
     for name in classes:
         if name not in homeroom and name not in taught:
@@ -210,7 +210,7 @@ def _check_teacher(text: str, profile: dict[str, Any], previous: str) -> GuardDe
     return None
 
 def check_request(
-    question: str, role: str, profile: dict[str, Any], previous_question: str = ""
+    question: str, role: str, profile: Profile, previous_question: str = ""
 ) -> GuardDecision:
     """Decide whether a question may go to the agent. Never raises."""
     text = _normalise(question)
