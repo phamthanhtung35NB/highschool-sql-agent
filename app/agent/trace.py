@@ -15,7 +15,13 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler, dispatch_custom_event
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import RunnableConfig
 
@@ -34,6 +40,15 @@ MAX_TEXT = 2000
 
 # Longest message text kept in a node input or output.
 MAX_MESSAGE = 600
+
+# Longest message text kept for what a model call was sent and returned.
+MAX_LLM_MESSAGE = 1500
+
+# Longest system prompt kept (stored once per turn).
+MAX_SYSTEM_PROMPT = 20_000
+
+# Most items kept in a list of a step detail (messages sent to the model...).
+MAX_ITEMS = 60
 
 # State fields shown in node inputs and outputs, besides messages and profile.
 _STATE_FIELDS = (
@@ -57,14 +72,14 @@ def _clip(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: _clip(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_clip(v) for v in value[:20]]
+        return [_clip(v) for v in value[:MAX_ITEMS]]
     return value
 
 
 def _short(text: str, limit: int = MAX_MESSAGE) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
-def _message(message: BaseMessage) -> dict[str, Any]:
+def _message(message: BaseMessage, limit: int = MAX_MESSAGE) -> dict[str, Any]:
     item: dict[str, Any] = {"type": message.type}
     if isinstance(message, ToolMessage):
         item["tool"] = message.name
@@ -72,7 +87,7 @@ def _message(message: BaseMessage) -> dict[str, Any]:
         item["name"] = message.name
     content = str(message.content)
     if content:
-        item["content"] = _short(content)
+        item["content"] = _short(content, limit)
     if isinstance(message, AIMessage) and message.tool_calls:
         item["tool_calls"] = [{"name": c["name"], "args": c["args"]} for c in message.tool_calls]
     return item
@@ -141,6 +156,7 @@ class TraceRecorder(BaseCallbackHandler):
         self._llm_in_node: dict[int, int] = {}  # node step -> LLM calls so far
         self.steps: list[TraceStep] = []
         self.nudges = 0
+        self.system_prompt: str | None = None
 
     # -- helpers ------------------------------------------------------------------
 
@@ -236,6 +252,20 @@ class TraceRecorder(BaseCallbackHandler):
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> None:
+        sent: list[dict[str, Any]] = []
+        for message in messages[0] if messages else []:
+            if isinstance(message, SystemMessage):
+                # The full text is kept once per turn; each call only refers to it.
+                if self.system_prompt is None:
+                    self.system_prompt = _short(str(message.content), MAX_SYSTEM_PROMPT)
+                sent.append({"type": "system", "chars": len(str(message.content))})
+            else:
+                sent.append(_message(message, MAX_LLM_MESSAGE))
+        tools = [
+            (t.get("function") or {}).get("name") or t.get("name")
+            for t in (kwargs.get("invocation_params") or {}).get("tools") or []
+            if isinstance(t, dict)
+        ]
         with self._lock:
             node = self._parent_step(parent_run_id)
             calls = self._llm_in_node.get(node, 0) if node is not None else 0
@@ -247,7 +277,9 @@ class TraceRecorder(BaseCallbackHandler):
                 "llm",
                 # A second call inside the same agent step is the retry after a reminder.
                 "llm (sau nhắc)" if calls else "llm",
-                messages=len(messages[0]) if messages else 0,
+                messages=len(sent),
+                sent=sent,
+                tools=tools,
             )
 
     def on_llm_end(self, response: LLMResult, *, run_id: UUID, **kwargs: Any) -> None:
@@ -265,6 +297,8 @@ class TraceRecorder(BaseCallbackHandler):
                 ]
             else:
                 detail["answer_chars"] = len(str(message.content))
+            if str(message.content):
+                detail["content"] = _short(str(message.content), MAX_LLM_MESSAGE)
             meta = getattr(message, "response_metadata", None) or {}
             # Ollama reports where the time went, in nanoseconds.
             for key, label in (
@@ -385,5 +419,6 @@ class TraceRecorder(BaseCallbackHandler):
                     1 for s in steps if s.kind in ("validator", "db") and s.status == "error"
                 ),
                 nudges=self.nudges,
+                system_prompt=self.system_prompt,
                 steps=steps,
             )

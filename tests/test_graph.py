@@ -270,13 +270,14 @@ def test_trace_follows_the_run(db: Database) -> None:
     guard = next(s for s in trace.steps if s.kind == "guard")
     assert guard.detail == {"intent": "query", "rule": "admin"}
 
-def test_trace_keeps_no_prompt_and_no_preview_rows(db: Database) -> None:
+def test_trace_keeps_prompt_once_and_no_preview_rows(db: Database) -> None:
     agent = make_agent(db, sql_call("SELECT full_name FROM students ORDER BY id"), AIMessage("ok"))
 
     trace = agent.ask("Danh sách học sinh", ADMIN_UID, "admin").trace
 
     assert trace is not None
-    assert "QUY TẮC QUAN TRỌNG NHẤT" not in trace.model_dump_json()  # system prompt
+    # The system prompt is kept once, not repeated in every model call.
+    assert trace.model_dump_json().count("QUY TẮC QUAN TRỌNG NHẤT") == 1
     tools = next(s for s in trace.steps if s.kind == "node" and s.name == "tools")
     assert tools.detail["output"]["last_preview"]["rows"] == 20  # a count, not the rows
     respond = next(s for s in trace.steps if s.kind == "node" and s.name == "respond")
@@ -312,3 +313,17 @@ def test_refusal_trace_has_no_llm_call(db: Database) -> None:
     assert trace.path == ["load_context", "guard", "refuse"] and trace.llm_calls == 0
     guard = next(s for s in trace.steps if s.kind == "guard")
     assert guard.detail["denied"] == "FORBIDDEN_WRITE" and guard.detail["rule"] == "write"
+
+def test_model_calls_record_what_was_sent_and_returned(db: Database) -> None:
+    sql = "SELECT COUNT(*) FROM students"
+    agent = make_agent(db, sql_call(sql), AIMessage("Trường có 560 học sinh."))
+
+    trace = agent.ask("Trường có bao nhiêu học sinh?", ADMIN_UID, "admin").trace
+
+    assert trace is not None and trace.system_prompt is not None
+    assert "QUY TẮC QUAN TRỌNG NHẤT" in trace.system_prompt
+    first, second = [s for s in trace.steps if s.kind == "llm"]
+    assert first.detail["sent"][0] == {"type": "system", "chars": len(trace.system_prompt)}
+    assert first.detail["sent"][1] == {"type": "human", "content": "Trường có bao nhiêu học sinh?"}
+    assert [m["type"] for m in second.detail["sent"]] == ["system", "human", "ai", "tool"]
+    assert second.detail["content"] == "Trường có 560 học sinh."

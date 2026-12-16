@@ -76,6 +76,9 @@ class TurnTrace(BaseModel):
     sql_runs: int = Field(0, description="Số câu SQL đã gửi tới database.")
     sql_errors: int = Field(0, description="Số câu SQL bị validator hoặc database trả lỗi.")
     nudges: int = Field(0, description="Số lần nhắc model chạy truy vấn.")
+    system_prompt: str | None = Field(
+        None, description="System prompt gửi cho model ở lượt này (lưu một lần)."
+    )
     steps: list[TraceStep] = Field(default_factory=list)
 
 class AgentResult(BaseModel):
