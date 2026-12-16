@@ -52,11 +52,27 @@ Không thêm thư viện hiển thị: câu trả lời hiện dạng văn bản
 | Thành phần | Nội dung |
 | --- | --- |
 | Thanh đầu | Tên, vai trò, lớp (học sinh) hoặc lớp chủ nhiệm / lớp đang dạy (giáo viên) |
-| Danh sách phiên | Tạo phiên mới; chọn phiên cũ để xem lại và hỏi tiếp |
+| Danh sách phiên | Tạo phiên mới; chọn phiên cũ để xem lại và hỏi tiếp. "Phiên mới" chỉ là màn hình trống, phiên được tạo trên server khi gửi câu hỏi đầu, nên không sinh phiên rỗng; nút bị khóa khi phiên hiện tại chưa có câu hỏi. Phiên chưa có câu hỏi (do bản cũ tạo) bị ẩn |
 | Tin nhắn trả lời | Câu trả lời dạng Markdown; khối thu gọn "SQL đã chạy" có tô màu cú pháp; bảng kết quả (tối đa 20 dòng đầu); số dòng, thời gian xử lý |
 | Thẻ từ chối | Màu cam khi `status = denied`, đỏ khi `error`; hiện mã lỗi (`FORBIDDEN_WRITE`, `FORBIDDEN_SCOPE`...) và thông báo |
 | Gợi ý câu hỏi | Theo vai trò, gồm cả câu minh họa bị từ chối |
 | Trạng thái chờ | Đồng hồ đếm giây và nút hủy (mục 6) |
+| Panel trace | Cột bên phải, ẩn/hiện được; vẽ `result.trace` của lượt đang chọn (mục 3.3) |
+| Đổi vai trò | Ô chọn tài khoản demo trên thanh đầu, đăng nhập lại bằng tài khoản đó để thử phân quyền nhanh |
+
+### 3.3 Panel trace
+
+Vẽ đúng dữ liệu backend ghi (`system-design.md` mục 6.1), không tự suy luận bước nào.
+
+| Phần | Nội dung |
+| --- | --- |
+| Chọn lượt | Danh sách câu hỏi của phiên; mặc định lượt mới nhất; bấm vào câu hỏi trong khung chat cũng chọn lượt đó |
+| Tổng hợp | Tổng thời gian; thanh tỉ lệ LLM / database / còn lại; số lời gọi LLM, token vào/ra, số câu SQL, số lần sửa, số lần nhắc; tên model |
+| Đường đi | Các node theo thứ tự dạng chip, node lặp lại gộp kèm số lần (`agent ×3`) |
+| Thác nước | Mỗi bước một dòng: tên (thụt lề theo bước cha), thanh đặt theo `start_ms` và `duration_ms` trên trục thời gian của lượt, màu theo loại (node, LLM, tool, validator, database, guard), đỏ khi lỗi |
+| Chi tiết | Bấm một dòng để xem chi tiết của bước: SQL, token, mã lỗi, luật guard |
+
+Lượt đang chờ hiện đồng hồ; lượt cũ không có trace hiện "Lượt này chưa có trace".
 
 ## 4. Cấu trúc thư mục
 
@@ -77,6 +93,7 @@ frontend/
       auth/LoginPage.jsx         # thẻ chọn vai trò + form đăng nhập
       chat/ChatPage.jsx          # danh sách phiên, tin nhắn, gợi ý, ô nhập, trạng thái chờ
       chat/ResultParts.jsx       # thẻ trả lời, thẻ từ chối, khối SQL, bảng kết quả
+      chat/LogPanel.jsx          # panel trace: tổng hợp, đường đi, thác nước
       chat/api.js
     utils/format.js      # định dạng số, thời gian; tách token SQL
     styles/              # base.css (biến màu), app.css
@@ -91,7 +108,7 @@ frontend/
 | `POST /sessions` | Phiên mới | |
 | `GET /sessions` | Danh sách phiên | |
 | `GET /sessions/{id}/messages` | Mở lại phiên | Chỉ chủ phiên được đọc |
-| `POST /chat` | Gửi câu hỏi | Trả `preview` (`columns`, tối đa 20 `rows`), `row_count`, `latency_ms` để hiển thị |
+| `POST /chat` | Gửi câu hỏi | Trả `preview` (`columns`, tối đa 20 `rows`), `row_count`, `latency_ms`, `trace` để hiển thị |
 
 Frontend không bao giờ gửi `role` hay `user_id`: backend lấy từ JWT.
 
