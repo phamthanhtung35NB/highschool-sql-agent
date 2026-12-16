@@ -220,16 +220,25 @@ LangSmith cần tài khoản và mở trang ngoài; người xem demo cần th�
 
 | Loại bước | Nguồn | Chi tiết ghi lại |
 | --- | --- | --- |
-| `node` | Mỗi node graph đã chạy | Tên node, thời điểm bắt đầu, thời gian |
+| `node` | Mỗi node graph đã chạy | Tên node, thời điểm bắt đầu, thời gian, **input và output** của node (xem dưới) |
 | `guard` | Sự kiện từ node `guard` | Intent, luật khớp, mã lỗi khi từ chối |
 | `llm` | Mỗi lời gọi model | Thời gian, token vào/ra, tool model chọn (kèm SQL), độ dài câu trả lời; với Ollama thêm thời gian nạp model, đọc prompt, sinh token. Lần gọi lại sau lời nhắc được đánh dấu `nudge` |
 | `tool` | Mỗi lần gọi tool | Tên tool, tham số (cắt ngắn), mã lỗi |
-| `validator` | Sự kiện từ `run_sql_query` | SQL sau chuẩn hóa, có thêm `LIMIT` không, mã và chi tiết lỗi |
+| `validator` | Sự kiện từ `run_sql_query` | SQL sau chuẩn hóa, mã và chi tiết lỗi |
 | `db` | Sự kiện từ `run_sql_query` | Thời gian chạy, số dòng, số cột, bị cắt hay không, mã lỗi |
 
 Mỗi bước có `start_ms` (tính từ đầu lượt), `duration_ms`, `status` và `parent` (bước cha) để vẽ thác nước. Phần tổng hợp của trace: đường đi qua các node, tổng thời gian, thời gian LLM và database, số lần gọi LLM, tổng token, số câu SQL đã chạy, số lần sửa SQL, số lần nhắc, tên model.
 
-- **Không ghi**: system prompt, nội dung tin nhắn, dữ liệu dòng kết quả, secret. SQL và chi tiết lỗi là những thứ người hỏi đã thấy trong câu trả lời.
+**Input và output của node.** Node LangGraph nhận state và trả về phần state nó cập nhật; trace ghi bản tóm tắt của cả hai để xem từng node đã nhận gì, quyết định gì:
+
+| Phần | Cách tóm tắt |
+| --- | --- |
+| Tin nhắn | Chỉ các tin nhắn của lượt hiện tại (từ câu hỏi mới nhất), kèm tổng số tin nhắn trong phiên. Mỗi tin: loại (`human`, `ai`, `tool`), nội dung cắt 600 ký tự, tool call (tên, tham số) |
+| Trường state | `intent`, `last_sql`, `previous_sql`, `retry_count`, `nudge_count`, `error`, `last_row_count`; trường rỗng bị bỏ |
+| `profile` | Chỉ ở output của `load_context`, gồm các trường chính: mô tả người hỏi, năm học, học kỳ, lớp |
+| `last_preview`, `result.preview` | Tên cột và số dòng, không kèm dòng |
+
+- **Không ghi**: system prompt (output của `agent` chỉ là tin nhắn model trả về), secret, bảng kết quả. Kết quả tool mà model đọc chỉ hiện trong tin nhắn `tool`, cắt 600 ký tự: đây là dữ liệu người hỏi được phép xem (đã qua RLS) và đã có trong phần xem trước của câu trả lời.
 - Trace trả trong body `/chat` và lưu cùng tin nhắn trong `chat_messages`, nên mở lại phiên vẫn xem được; chỉ chủ phiên đọc được. Lượt cũ trước khi có tính năng này không có trace.
 - Callback lỗi không làm hỏng câu trả lời (`raise_error = False`); trace thiếu thì câu trả lời vẫn đủ.
 

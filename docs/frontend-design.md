@@ -68,9 +68,9 @@ Vẽ đúng dữ liệu backend ghi (`system-design.md` mục 6.1), không tự 
 | --- | --- |
 | Chọn lượt | Danh sách câu hỏi của phiên; mặc định lượt mới nhất; bấm vào câu hỏi trong khung chat cũng chọn lượt đó |
 | Tổng hợp | Tổng thời gian; thanh tỉ lệ LLM / database / còn lại; số lời gọi LLM, token vào/ra, số câu SQL, số lần sửa, số lần nhắc; tên model |
-| Đường đi | Các node theo thứ tự dạng chip, node lặp lại gộp kèm số lần (`agent ×3`) |
+| Đường đi | Từng node theo đúng thứ tự đã chạy, đánh số (`1 load_context → 2 guard → 3 agent → 4 tools → 5 agent…`), không gộp node lặp lại. Bấm một node để mở input và output của node đó |
 | Thác nước | Mỗi bước một dòng: tên (thụt lề theo bước cha), thanh đặt theo `start_ms` và `duration_ms` trên trục thời gian của lượt, màu theo loại (node, LLM, tool, validator, database, guard), đỏ khi lỗi |
-| Chi tiết | Bấm một dòng để xem chi tiết của bước: SQL, token, mã lỗi, luật guard |
+| Chi tiết | Bấm một dòng để xem chi tiết của bước: SQL, token, mã lỗi, luật guard. Với node: hai cột Input / Output; tin nhắn hiện theo loại (người hỏi, model, tool) kèm tool call và SQL, các trường state hiện dạng bảng |
 
 Lượt đang chờ hiện đồng hồ; lượt cũ không có trace hiện "Lượt này chưa có trace".
 
