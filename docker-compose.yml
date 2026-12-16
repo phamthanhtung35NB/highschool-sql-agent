@@ -32,5 +32,70 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Agent API. Gets only the credentials it needs: the read-only agent logins, the
+  # login reader and the memory database, never the owner password.
+  api:
+    build: .
+    container_name: hs-sql-agent-api
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-school}
+      AGENT_ADMIN_PASSWORD: ${AGENT_ADMIN_PASSWORD:?}
+      AGENT_TEACHER_PASSWORD: ${AGENT_TEACHER_PASSWORD:?}
+      AGENT_STUDENT_PASSWORD: ${AGENT_STUDENT_PASSWORD:?}
+      AUTH_READER_PASSWORD: ${AUTH_READER_PASSWORD:?}
+      MEMORY_DB_PASSWORD: ${MEMORY_DB_PASSWORD:?}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-480}
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0}
+      # Ollama runs on the host machine; reach it through the Docker gateway.
+      OLLAMA_BASE_URL: ${OLLAMA_DOCKER_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-8192}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LANGSMITH_TRACING: ${LANGSMITH_TRACING:-false}
+      LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-highschool-sql-agent}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${API_PORT:-8020}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Web UI: static build served by nginx, which proxies /api to the api service.
+  web:
+    build: ./frontend
+    container_name: hs-sql-agent-web
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8030}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # One-off: load the sample data. The only service that receives the owner password.
+  #   docker compose --profile seed run --rm seed
+  seed:
+    build: .
+    profiles: ["seed"]
+    command: ["python", "db/seed.py"]
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-school}
+      POSTGRES_USER: ${POSTGRES_USER:-school_owner}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-demo123}
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   db-data:
