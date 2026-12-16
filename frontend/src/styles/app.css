@@ -475,6 +475,255 @@
   margin-bottom: 0;
 }
 
+button.bubble--question {
+  font: inherit;
+  text-align: left;
+  border: 0;
+  cursor: pointer;
+}
+
+.bubble--traced {
+  box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--info);
+}
+
+/* ---- trace ------------------------------------------------------------------ */
+
+.trace-turn {
+  max-width: 190px;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.trace-summary,
+.trace-section {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-m);
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
+.trace-section h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.trace-summary__total {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 8px;
+}
+
+.trace-summary__total strong {
+  font-size: 20px;
+}
+
+.trace-share {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--paper-soft);
+}
+
+.trace-share__part--llm,
+.trace-dot--llm,
+.waterfall__bar--llm {
+  background: #7b5ea7;
+}
+
+.trace-share__part--db,
+.trace-dot--db,
+.waterfall__bar--db {
+  background: var(--ok);
+}
+
+.trace-share__part--other,
+.trace-dot--other {
+  background: var(--rule);
+}
+
+.trace-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 8px 0 10px;
+  color: var(--ink-soft);
+}
+
+.trace-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+
+.trace-stats {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px 12px;
+  margin: 0;
+}
+
+.trace-stats dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.trace-path {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.trace-node {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.trace-node:not(:last-child)::after {
+  content: '→';
+  margin-left: 6px;
+  color: var(--ink-soft);
+}
+
+.trace-node--refuse {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.trace-node--help,
+.trace-node--respond {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.trace-node__count {
+  margin-left: 4px;
+  font-weight: 700;
+}
+
+.waterfall {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.waterfall__row {
+  display: grid;
+  grid-template-columns: 104px 1fr 52px;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 4px;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.waterfall__row:hover,
+.waterfall__row.active {
+  background: var(--paper-soft);
+}
+
+.waterfall__label {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.waterfall__label--node {
+  font-weight: 600;
+}
+
+.waterfall__track {
+  position: relative;
+  height: 10px;
+  background: var(--paper-soft);
+  border-radius: 3px;
+}
+
+.waterfall__bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  border-radius: 3px;
+}
+
+.waterfall__bar--node {
+  background: var(--navy-soft);
+  opacity: 0.35;
+}
+
+.waterfall__bar--guard {
+  background: var(--warn);
+}
+
+.waterfall__bar--tool {
+  background: var(--info);
+}
+
+.waterfall__bar--validator {
+  background: #b0852a;
+}
+
+.waterfall__row--error .waterfall__bar {
+  background: var(--danger);
+  opacity: 1;
+}
+
+.waterfall__row--error .waterfall__label {
+  color: var(--danger);
+}
+
+.waterfall__ms {
+  text-align: right;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-detail {
+  margin: 4px 0 8px 8px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--rule);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.trace-detail dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 0;
+}
+
+.trace-detail dt {
+  color: var(--ink-soft);
+}
+
+.trace-detail dd {
+  margin: 0;
+  word-break: break-word;
+}
+
 .log-panel__foot {
   display: flex;
   justify-content: space-between;
