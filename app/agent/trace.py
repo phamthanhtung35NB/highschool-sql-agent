@@ -15,6 +15,7 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler, dispatch_custom_event
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import RunnableConfig
 
@@ -30,6 +31,16 @@ _EVENT_KIND = {EVENT_GUARD: "guard", EVENT_VALIDATOR: "validator", EVENT_DB: "db
 
 # Longest string kept in a step detail (SQL, tool arguments, error details).
 MAX_TEXT = 2000
+
+# Longest message text kept in a node input or output.
+MAX_MESSAGE = 600
+
+# State fields shown in node inputs and outputs, besides messages and profile.
+_STATE_FIELDS = (
+    "user_id", "role", "session_id", "intent", "last_sql", "previous_sql",
+    "retry_count", "nudge_count", "last_row_count", "error",
+)
+_PROFILE_FIELDS = ("who", "school_year", "semester", "class_name", "homeroom", "teaching")
 
 
 def emit(name: str, data: dict[str, Any], config: RunnableConfig) -> None:
@@ -49,6 +60,67 @@ def _clip(value: Any) -> Any:
         return [_clip(v) for v in value[:20]]
     return value
 
+
+def _short(text: str, limit: int = MAX_MESSAGE) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
+
+def _message(message: BaseMessage) -> dict[str, Any]:
+    item: dict[str, Any] = {"type": message.type}
+    if isinstance(message, ToolMessage):
+        item["tool"] = message.name
+    elif message.name:
+        item["name"] = message.name
+    content = str(message.content)
+    if content:
+        item["content"] = _short(content)
+    if isinstance(message, AIMessage) and message.tool_calls:
+        item["tool_calls"] = [{"name": c["name"], "args": c["args"]} for c in message.tool_calls]
+    return item
+
+def _preview(value: Any) -> Any:
+    """Column names and row count only: the rows themselves stay out of the trace."""
+    if not isinstance(value, dict):
+        return value
+    rows = value.get("rows")
+    return {
+        "columns": value.get("columns"),
+        "rows": len(rows) if isinstance(rows, list) else rows,
+        "truncated": value.get("truncated"),
+    }
+
+def summarize_state(value: Any, *, is_input: bool) -> dict[str, Any]:
+    """What a node received (the state) or returned (its update), kept short.
+
+    Inputs keep only the messages of the current question; outputs keep the
+    messages the node added. The system prompt is never part of the state.
+    """
+    if not isinstance(value, dict):
+        return {}
+    summary: dict[str, Any] = {}
+    messages = [m for m in value.get("messages") or [] if isinstance(m, BaseMessage)]
+    if messages:
+        if is_input:
+            start = max(
+                (i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=0
+            )
+            summary["messages_total"] = len(messages)
+            messages = messages[start:]
+        summary["messages"] = [_message(m) for m in messages]
+    fields = _STATE_FIELDS if not is_input else _STATE_FIELDS[3:]  # identity: output only
+    for key in fields:
+        if value.get(key) is not None:
+            summary[key] = value[key]
+    if not is_input and isinstance(value.get("profile"), dict):
+        profile = value["profile"]
+        summary["profile"] = {k: profile[k] for k in _PROFILE_FIELDS if profile.get(k)}
+    if value.get("last_preview") is not None:
+        summary["last_preview"] = _preview(value["last_preview"])
+    if isinstance(value.get("result"), dict):
+        result = {k: v for k, v in value["result"].items() if v is not None and k != "trace"}
+        if "preview" in result:
+            result["preview"] = _preview(result["preview"])
+        summary["result"] = result
+    return summary
 
 def _ns_to_ms(value: Any) -> int | None:
     return round(value / 1_000_000) if isinstance(value, int | float) else None
@@ -135,13 +207,19 @@ class TraceRecorder(BaseCallbackHandler):
                 return
             if parent_run_id is not None and parent_run_id == self._root:
                 name = (metadata or {}).get("langgraph_node") or kwargs.get("name") or "node"
-                self._start(run_id, parent_run_id, "node", str(name))
+                self._start(
+                    run_id, parent_run_id, "node", str(name),
+                    input=summarize_state(inputs, is_input=True),
+                )
             else:
                 self._parents[run_id] = parent_run_id  # routing functions, sequences
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
         with self._lock:
-            self._end(run_id)
+            if run_id in self._open and self.steps[self._open[run_id][0]].kind == "node":
+                self._end(run_id, output=summarize_state(outputs, is_input=False))
+            else:
+                self._end(run_id)
 
     def on_chain_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
         with self._lock:

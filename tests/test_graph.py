@@ -270,17 +270,38 @@ def test_trace_follows_the_run(db: Database) -> None:
     guard = next(s for s in trace.steps if s.kind == "guard")
     assert guard.detail == {"intent": "query", "rule": "admin"}
 
-def test_trace_keeps_no_result_rows_or_prompt(db: Database) -> None:
+def test_trace_keeps_no_prompt_and_no_preview_rows(db: Database) -> None:
     agent = make_agent(db, sql_call("SELECT full_name FROM students ORDER BY id"), AIMessage("ok"))
 
     trace = agent.ask("Danh sách học sinh", ADMIN_UID, "admin").trace
 
     assert trace is not None
-    first_name = db.run_readonly("admin", ADMIN_UID, "SELECT full_name FROM students ORDER BY id")
-    text = trace.model_dump_json()
-    assert first_name.rows[0][0] not in text
-    assert "QUY TẮC QUAN TRỌNG NHẤT" not in text  # system prompt
-    assert next(s for s in trace.steps if s.kind == "db").detail["rows"] == 100
+    assert "QUY TẮC QUAN TRỌNG NHẤT" not in trace.model_dump_json()  # system prompt
+    tools = next(s for s in trace.steps if s.kind == "node" and s.name == "tools")
+    assert tools.detail["output"]["last_preview"]["rows"] == 20  # a count, not the rows
+    respond = next(s for s in trace.steps if s.kind == "node" and s.name == "respond")
+    assert respond.detail["output"]["result"]["preview"]["rows"] == 20
+    tool_message = tools.detail["output"]["messages"][0]
+    assert tool_message["type"] == "tool" and len(tool_message["content"]) <= 601
+
+def test_node_input_and_output_are_recorded(db: Database) -> None:
+    sql = "SELECT COUNT(*) FROM students"
+    agent = make_agent(db, sql_call(sql), AIMessage("Trường có 560 học sinh."))
+
+    trace = agent.ask("Trường có bao nhiêu học sinh?", ADMIN_UID, "admin").trace
+
+    assert trace is not None
+    nodes = {s.name: s for s in trace.steps if s.kind == "node"}  # last run of each node
+    loaded = nodes["load_context"].detail["output"]
+    assert loaded["role"] == "admin" and "who" in loaded["profile"]
+    assert nodes["guard"].detail["output"] == {"intent": "query"}
+    first_agent = next(s for s in trace.steps if s.kind == "node" and s.name == "agent")
+    assert first_agent.detail["input"]["messages"] == [
+        {"type": "human", "content": "Trường có bao nhiêu học sinh?"}
+    ]
+    call = first_agent.detail["output"]["messages"][0]["tool_calls"][0]
+    assert call == {"name": "run_sql_query", "args": {"sql": sql}}
+    assert nodes["respond"].detail["output"]["result"]["answer"] == "Trường có 560 học sinh."
 
 def test_refusal_trace_has_no_llm_call(db: Database) -> None:
     agent = make_agent(db)

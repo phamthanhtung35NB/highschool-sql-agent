@@ -9,10 +9,10 @@ const CODE_LABELS = {
   INTERNAL: 'Lỗi hệ thống',
 };
 
-export function SqlBlock({ sql }) {
+export function SqlBlock({ sql, label = 'SQL đã chạy', open = false }) {
   return (
-    <details className="sql-block">
-      <summary>SQL đã chạy</summary>
+    <details className="sql-block" open={open}>
+      <summary>{label}</summary>
       <pre>
         <code>
           {sqlTokens(sql).map((token, i) => (
