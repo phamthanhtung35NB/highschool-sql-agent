@@ -68,11 +68,21 @@ Vẽ đúng dữ liệu backend ghi (`system-design.md` mục 6.1), không tự 
 | --- | --- |
 | Chọn lượt | Danh sách câu hỏi của phiên; mặc định lượt mới nhất; bấm vào câu hỏi trong khung chat cũng chọn lượt đó |
 | Tổng hợp | Tổng thời gian; thanh tỉ lệ LLM / database / còn lại; số lời gọi LLM, token vào/ra, số câu SQL, số lần sửa, số lần nhắc; tên model |
-| Đường đi | Từng node theo đúng thứ tự đã chạy, đánh số (`1 load_context → 2 guard → 3 agent → 4 tools → 5 agent…`), không gộp node lặp lại. Bấm một node để mở input và output của node đó |
+| Đường đi | Từng node theo đúng thứ tự đã chạy, đánh số (`1 load_context → 2 guard → 3 agent → 4 tools → 5 agent…`), không gộp node lặp lại. Bấm một node để mở dialog chi tiết |
 | Thác nước | Mỗi bước một dòng: tên (thụt lề theo bước cha), thanh đặt theo `start_ms` và `duration_ms` trên trục thời gian của lượt, màu theo loại (node, LLM, tool, validator, database, guard), đỏ khi lỗi |
 | Chi tiết | Bấm một dòng để xem chi tiết của bước: SQL, token, mã lỗi, luật guard. Với node: hai cột Input / Output; tin nhắn hiện theo loại (người hỏi, model, tool) kèm tool call và SQL, các trường state hiện dạng bảng |
 
 Lượt đang chờ hiện đồng hồ; lượt cũ không có trace hiện "Lượt này chưa có trace".
+
+**Dialog chi tiết node** (mở khi bấm node ở đường đi hoặc dòng node ở thác nước; đóng bằng Esc hoặc bấm nền):
+
+| Phần | Nội dung |
+| --- | --- |
+| Sơ đồ graph | Vẽ đủ 7 node và các cạnh của graph (SVG). Node và cạnh lượt này đi qua được tô màu, kèm số lần chạy; node chưa chạy mờ đi. Bấm node để chọn |
+| Các lần chạy | Dãy node theo thứ tự đã chạy (agent lần 1, 2, 3…), nút trước/sau |
+| Gửi vào model (chỉ `agent`) | Mỗi lời gọi model: system prompt (thu gọn, mở ra xem toàn bộ), từng tin nhắn gửi vào theo vai (người hỏi, model, tool, lời nhắc), tool được gắn; rồi thứ model trả về (nội dung hoặc tool call kèm SQL), token, thời gian |
+| Bước con (`tools`) | Tool, validator (SQL sau chuẩn hóa), PostgreSQL (thời gian, số dòng), lỗi |
+| Input / Output | Hai cột: state node nhận và phần state node cập nhật |
 
 ## 4. Cấu trúc thư mục
 

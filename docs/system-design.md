@@ -222,7 +222,7 @@ LangSmith cần tài khoản và mở trang ngoài; người xem demo cần th�
 | --- | --- | --- |
 | `node` | Mỗi node graph đã chạy | Tên node, thời điểm bắt đầu, thời gian, **input và output** của node (xem dưới) |
 | `guard` | Sự kiện từ node `guard` | Intent, luật khớp, mã lỗi khi từ chối |
-| `llm` | Mỗi lời gọi model | Thời gian, token vào/ra, tool model chọn (kèm SQL), độ dài câu trả lời; với Ollama thêm thời gian nạp model, đọc prompt, sinh token. Lần gọi lại sau lời nhắc được đánh dấu `nudge` |
+| `llm` | Mỗi lời gọi model | **Đúng những gì gửi vào model**: các tin nhắn theo thứ tự (system prompt chỉ ghi tham chiếu và độ dài, nội dung lưu một lần ở `TurnTrace.system_prompt`), danh sách tool được gắn; **thứ model trả về**: nội dung, tool call kèm SQL; thời gian, token vào/ra; với Ollama thêm thời gian nạp model, đọc prompt, sinh token. Lần gọi lại sau lời nhắc được đánh dấu `nudge` |
 | `tool` | Mỗi lần gọi tool | Tên tool, tham số (cắt ngắn), mã lỗi |
 | `validator` | Sự kiện từ `run_sql_query` | SQL sau chuẩn hóa, mã và chi tiết lỗi |
 | `db` | Sự kiện từ `run_sql_query` | Thời gian chạy, số dòng, số cột, bị cắt hay không, mã lỗi |
@@ -238,7 +238,8 @@ Mỗi bước có `start_ms` (tính từ đầu lượt), `duration_ms`, `status
 | `profile` | Chỉ ở output của `load_context`, gồm các trường chính: mô tả người hỏi, năm học, học kỳ, lớp |
 | `last_preview`, `result.preview` | Tên cột và số dòng, không kèm dòng |
 
-- **Không ghi**: system prompt (output của `agent` chỉ là tin nhắn model trả về), secret, bảng kết quả. Kết quả tool mà model đọc chỉ hiện trong tin nhắn `tool`, cắt 600 ký tự: đây là dữ liệu người hỏi được phép xem (đã qua RLS) và đã có trong phần xem trước của câu trả lời.
+- **System prompt được ghi** (mỗi lượt một lần, tối đa 20.000 ký tự) để xem chính xác model đã nhận gì. Prompt chỉ gồm mô tả người hỏi, các bảng và cột role đó được xem, quy tắc và ví dụ; không chứa mật khẩu, token hay khóa API.
+- **Không ghi**: secret, bảng kết quả. Kết quả tool mà model đọc hiện trong tin nhắn `tool` (cắt 600 ký tự ở input/output của node, 1.500 ký tự ở tin nhắn gửi vào model): đây là dữ liệu người hỏi được phép xem (đã qua RLS) và đã có trong phần xem trước của câu trả lời.
 - Trace trả trong body `/chat` và lưu cùng tin nhắn trong `chat_messages`, nên mở lại phiên vẫn xem được; chỉ chủ phiên đọc được. Lượt cũ trước khi có tính năng này không có trace.
 - Callback lỗi không làm hỏng câu trả lời (`raise_error = False`); trace thiếu thì câu trả lời vẫn đủ.
 
