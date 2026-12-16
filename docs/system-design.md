@@ -253,7 +253,26 @@ Span `postgres` chỉ ghi tên cột, số dòng và cờ bị cắt, **không g
 - Session và lịch sử hội thoại lưu trong database `agent_memory` (mục 5), còn nguyên sau khi khởi động lại API.
 - Chạy: `uv run uvicorn app.api.main:app --port 8020`.
 
-## 8. Cấu trúc mã nguồn
+## 8. Triển khai bằng Docker
+
+| Service | Image | Cổng trên máy | Vai trò |
+| --- | --- | --- | --- |
+| `db` | `postgres:16-alpine` | `5440` | Dữ liệu trường và `agent_memory`; script khởi tạo chạy khi volume trống |
+| `api` | `Dockerfile` (Python 3.12, uv) | `8020` | FastAPI và agent; chạy bằng user thường |
+| `web` | `frontend/Dockerfile` (Node build, nginx) | `8030` | Giao diện; nginx chuyển tiếp `/api/` tới `api:8000`, `proxy_read_timeout` 300 giây |
+| `seed` | như `api`, profile `seed` | — | Chạy một lần để nạp dữ liệu mẫu |
+
+- Mỗi service chỉ nhận biến môi trường nó cần. `api` nhận mật khẩu của các login chỉ đọc, `auth_reader`, `memory_owner` và `JWT_SECRET`, **không** nhận mật khẩu owner; chỉ `seed` nhận mật khẩu owner. File `.env` không nằm trong image (`.dockerignore`).
+- `api` kết nối database qua mạng nội bộ của Compose (`db:5432`) và gọi Ollama trên máy host qua `host.docker.internal` (`OLLAMA_DOCKER_URL`). Model không đóng gói vào image: chạy trên host để dùng chung giữa các lần khởi động và dễ đổi model.
+- Các cổng chỉ mở trên `127.0.0.1`.
+
+```bash
+docker compose up -d --build                  # db, api, web
+docker compose --profile seed run --rm seed   # nạp dữ liệu mẫu (lần đầu)
+docker compose logs -f api                    # log JSON của từng câu hỏi
+```
+
+## 9. Cấu trúc mã nguồn
 
 ```text
 docker-compose.yml
@@ -291,7 +310,7 @@ docs/
   overview.md  database-design.md  system-design.md
 ```
 
-## 9. Kiểm thử
+## 10. Kiểm thử
 
 | Nhóm | Ví dụ | Kỳ vọng |
 | --- | --- | --- |
@@ -307,6 +326,6 @@ docs/
 
 Mục tiêu khoảng 20 câu; tỉ lệ đúng được ghi lại trong báo cáo.
 
-## 10. Vấn đề còn mở
+## 11. Vấn đề còn mở
 
 - Cách đặt biến phiên cho RLS khi dùng connection pool: phải đặt trong cùng transaction với câu truy vấn (`set_config(..., true)`) để không rò sang request khác.
