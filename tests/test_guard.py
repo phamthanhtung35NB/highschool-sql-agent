@@ -116,6 +116,33 @@ def test_chitchat(text: str) -> None:
     decision = decide("student", text)
     assert decision.error is None and decision.intent == "chitchat"
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Bạn có thể làm gì?",
+        "bạn làm được gì",
+        "Bạn có thể giúp gì cho tôi?",
+        "bạn hỗ trợ được những việc gì vậy",
+        "Tôi có thể hỏi những gì?",
+        "Bạn có những chức năng gì?",
+        "hướng dẫn",
+    ],
+)
+def test_questions_about_the_assistant_are_help(text: str) -> None:
+    decision = decide("student", text)
+    assert decision.error is None and decision.intent == "help"
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Bạn có thể cho tôi biết điểm Toán của tôi không?",
+        "Điểm Toán của tôi là gì?",
+        "Lớp tôi học những môn gì?",
+    ],
+)
+def test_data_questions_are_not_help(text: str) -> None:
+    assert decide("student", text).intent == "query"
+
 def test_messages_are_vietnamese_and_specific() -> None:
     decision = decide("teacher", "Điểm Toán lớp 10A2 học kỳ này")
     assert decision.error is not None

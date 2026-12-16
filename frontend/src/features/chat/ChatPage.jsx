@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { ROLE_LABELS, SUGGESTIONS } from '@/config/demo';
+import { DEMO_ACCOUNTS, DEMO_PASSWORD, ROLE_LABELS, SUGGESTIONS } from '@/config/demo';
 import { useAuth } from '@/context/AuthContext';
 import { formatSeconds } from '@/utils/format';
 
 import { chatApi } from './api';
+import { LogPanel } from './LogPanel';
 import { ResultCard } from './ResultParts';
 
 function Waiting({ startedAt, onCancel }) {
@@ -25,10 +26,13 @@ function Waiting({ startedAt, onCancel }) {
 }
 
 export default function ChatPage() {
-  const { user, logout } = useAuth();
+  const { user, login } = useAuth();
+  const [switching, setSwitching] = useState(false);
+  const [showLogs, setShowLogs] = useState(true);
   const [sessions, setSessions] = useState([]);
   const [sessionId, setSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [selectedTurn, setSelectedTurn] = useState(null); // null: the latest turn
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(null); // { question, startedAt, controller }
   const [error, setError] = useState('');
@@ -40,15 +44,18 @@ export default function ChatPage() {
     return list;
   }, []);
 
-  const newSession = useCallback(async () => {
-    const created = await chatApi.createSession();
-    await refreshSessions();
-    setSessionId(created.session_id);
+  // A new session is only a blank screen until the first question is sent: the
+  // session is created on the server then, so empty sessions never pile up.
+  const newSession = useCallback(() => {
+    setSessionId(null);
     setMessages([]);
-  }, [refreshSessions]);
+    setSelectedTurn(null);
+    setError('');
+  }, []);
 
   const openSession = useCallback(async (id) => {
     setSessionId(id);
+    setSelectedTurn(null);
     setError('');
     try {
       setMessages(await chatApi.messages(id));
@@ -57,32 +64,42 @@ export default function ChatPage() {
     }
   }, []);
 
-  // First visit: reopen the latest session or start one. The ref keeps React's
-  // development double-run from creating two sessions.
+  // First visit: reopen the latest session that has questions, or show a blank one.
   const started = useRef(false);
   useEffect(() => {
     if (started.current) return;
     started.current = true;
     refreshSessions()
-      .then((list) => (list.length ? openSession(list[0].session_id) : newSession()))
+      .then((list) => {
+        const latest = list.find((s) => s.message_count > 0);
+        if (latest) openSession(latest.session_id);
+      })
       .catch((err) => setError(err.message));
-  }, [refreshSessions, openSession, newSession]);
+  }, [refreshSessions, openSession]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, pending]);
 
+  // Sessions without questions (older versions created them up front) stay hidden.
+  const visibleSessions = sessions.filter((s) => s.message_count > 0 || s.session_id === sessionId);
 
   async function ask(question) {
     const text = question.trim();
-    if (!text || pending || !sessionId) return;
+    if (!text || pending) return;
     const controller = new AbortController();
     setDraft('');
     setError('');
     setPending({ question: text, startedAt: Date.now(), controller });
     try {
-      const result = await chatApi.ask(sessionId, text, controller.signal);
+      let id = sessionId;
+      if (!id) {
+        id = (await chatApi.createSession()).session_id;
+        setSessionId(id);
+      }
+      const result = await chatApi.ask(id, text, controller.signal);
       setMessages((current) => [...current, { question: text, result }]);
+      setSelectedTurn(null);
       refreshSessions();
     } catch (err) {
       setError(err.message);
@@ -93,13 +110,25 @@ export default function ChatPage() {
   }
 
   return (
-    <div className="chat-layout">
+    <div className={showLogs ? 'chat-layout chat-layout--with-logs' : 'chat-layout'}>
       <aside className="sidebar">
-        <button type="button" className="primary" onClick={() => newSession()} disabled={Boolean(pending)}>
+        <button
+          type="button"
+          className="primary"
+          onClick={newSession}
+          disabled={Boolean(pending) || messages.length === 0}
+          title={messages.length === 0 ? 'Phiên hiện tại chưa có câu hỏi' : undefined}
+        >
           + Phiên mới
         </button>
         <nav className="session-list">
-          {sessions.map((s) => (
+          {!sessionId && (
+            <button type="button" className="session active">
+              <span>Phiên mới</span>
+              <small>chưa có câu hỏi</small>
+            </button>
+          )}
+          {visibleSessions.map((s) => (
             <button
               key={s.session_id}
               type="button"
@@ -124,9 +153,44 @@ export default function ChatPage() {
             </div>
             <div className="muted small">{user.scope}</div>
           </div>
-          <button type="button" className="ghost" onClick={logout}>
-            Đổi vai trò
-          </button>
+          <div className="chat__actions">
+            <label className="role-switcher">
+              <span className="muted small">Vai trò:</span>
+              <select
+                className="role-select"
+                aria-label="Đổi vai trò tài khoản"
+                value={user.username}
+                disabled={switching}
+                onChange={async (e) => {
+                  const nextUsername = e.target.value;
+                  if (nextUsername === user.username) return;
+                  pending?.controller.abort();
+                  setSwitching(true);
+                  setError('');
+                  try {
+                    await login(nextUsername, DEMO_PASSWORD);
+                  } catch (err) {
+                    setError(err.message);
+                  } finally {
+                    setSwitching(false);
+                  }
+                }}
+              >
+                {DEMO_ACCOUNTS.map((acc) => (
+                  <option key={acc.username} value={acc.username}>
+                    {acc.title} ({acc.username})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setShowLogs((prev) => !prev)}
+            >
+              {showLogs ? 'Ẩn log' : 'Xem log'}
+            </button>
+          </div>
         </header>
 
         <section className="messages">
@@ -138,7 +202,18 @@ export default function ChatPage() {
           )}
           {messages.map((m, i) => (
             <article key={i} className="exchange">
-              <div className="bubble bubble--question">{m.question}</div>
+              <button
+                type="button"
+                className={
+                  showLogs && i === (selectedTurn ?? messages.length - 1)
+                    ? 'bubble bubble--question bubble--traced'
+                    : 'bubble bubble--question'
+                }
+                title={showLogs ? 'Xem trace của lượt này' : undefined}
+                onClick={() => setSelectedTurn(i)}
+              >
+                {m.question}
+              </button>
               <ResultCard result={m.result} />
             </article>
           ))}
@@ -186,6 +261,15 @@ export default function ChatPage() {
           </form>
         </footer>
       </main>
+
+      {showLogs && (
+        <LogPanel
+          messages={messages}
+          pending={pending}
+          selected={selectedTurn}
+          onSelect={setSelectedTurn}
+        />
+      )}
     </div>
   );
 }

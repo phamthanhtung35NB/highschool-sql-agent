@@ -51,6 +51,33 @@ class ResultPreview(BaseModel):
     rows: list[list[Any]] = Field(description="Tối đa 20 dòng đầu của kết quả.")
     truncated: bool = Field(description="`true` nếu truy vấn trả nhiều hơn 100 dòng và đã bị cắt.")
 
+class TraceStep(BaseModel):
+    """One timed step of a turn: a graph node, an LLM call, a tool, the validator..."""
+
+    kind: Literal["node", "guard", "llm", "tool", "validator", "db"]
+    name: str
+    start_ms: int = Field(description="Thời điểm bắt đầu, tính từ đầu lượt (ms).")
+    duration_ms: int
+    status: Literal["ok", "error"] = "ok"
+    parent: int | None = Field(None, description="Chỉ số của bước cha trong `steps`.")
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+class TurnTrace(BaseModel):
+    """The steps of one question, recorded in the app for the UI timeline."""
+
+    model: str = Field(description="Profile và model LLM đã dùng.")
+    total_ms: int
+    path: list[str] = Field(description="Các node đã chạy theo thứ tự.")
+    llm_calls: int = 0
+    llm_ms: int = 0
+    db_ms: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    sql_runs: int = Field(0, description="Số câu SQL đã gửi tới database.")
+    sql_errors: int = Field(0, description="Số câu SQL bị validator hoặc database trả lỗi.")
+    nudges: int = Field(0, description="Số lần nhắc model chạy truy vấn.")
+    steps: list[TraceStep] = Field(default_factory=list)
+
 class AgentResult(BaseModel):
     """The outcome of one question: an answer, or a refusal / failure with a code."""
 
@@ -68,3 +95,6 @@ class AgentResult(BaseModel):
         "`INVALID_SQL`, `QUERY_TIMEOUT`, `INTERNAL`.",
     )
     message: str | None = Field(None, description="Thông báo khi bị từ chối hoặc lỗi.")
+    trace: TurnTrace | None = Field(
+        None, description="Các bước của lượt này, để vẽ dòng thời gian."
+    )

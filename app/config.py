@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
@@ -122,6 +122,9 @@ class Settings(BaseSettings):
     memory_db_name: str = "agent_memory"
     memory_db_user: str = "memory_owner"
     memory_db_password: SecretStr | None = None
+    # Schema holding sessions and checkpoints; tests use their own so they never write
+    # into the sessions people see in the UI.
+    memory_db_schema: str = Field("public", pattern=r"^[a-z_][a-z0-9_]*$")
 
     # API: signed login tokens. JWT_SECRET must be a long random string.
     jwt_secret: SecretStr | None = None
@@ -176,9 +179,12 @@ class Settings(BaseSettings):
     def memory_conninfo(self) -> str:
         if self.memory_db_password is None:
             raise RuntimeError("MEMORY_DB_PASSWORD is not set")
-        return self.conninfo(
+        conninfo = self.conninfo(
             self.memory_db_user, self.memory_db_password.get_secret_value(), self.memory_db_name
         )
+        if self.memory_db_schema != "public":
+            conninfo += f" options='-c search_path={self.memory_db_schema}'"
+        return conninfo
 
 
 @lru_cache

@@ -1,5 +1,3 @@
-# Application settings that are not secret. Secrets (database passwords, JWT_SECRET,
-# API keys) stay in .env. Environment variables override the values here.
 # Path of this file: config/config.yaml, or set APP_CONFIG to use another file.
 
 llm:

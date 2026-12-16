@@ -90,3 +90,15 @@ def test_empty_environment_variable_does_not_hide_the_profile(
     settings = Settings()  # type: ignore[call-arg]
     assert settings.llm_profile == "cpu"
     assert settings.llm_label().startswith("cpu: ollama qwen2.5:3b")
+
+def test_memory_schema_sets_the_search_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MEMORY_DB_PASSWORD", "x")
+    monkeypatch.setenv("MEMORY_DB_SCHEMA", "test_memory")
+    assert "options='-c search_path=test_memory'" in Settings().memory_conninfo()  # type: ignore[call-arg]
+    monkeypatch.setenv("MEMORY_DB_SCHEMA", "public")
+    assert "search_path" not in Settings().memory_conninfo()  # type: ignore[call-arg]
+
+def test_memory_schema_must_be_a_plain_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MEMORY_DB_SCHEMA", "x; DROP SCHEMA public")
+    with pytest.raises(ValueError):
+        Settings()  # type: ignore[call-arg]

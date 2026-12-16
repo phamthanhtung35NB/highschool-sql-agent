@@ -1,9 +1,9 @@
 """LangGraph workflow.
 
-START -> load_context -> guard -> (refuse | agent)
+START -> load_context -> guard -> (refuse | help | agent)
 agent -> (tools | respond)
 tools -> (agent | refuse)
-refuse -> END ; respond -> END
+refuse -> END ; help -> END ; respond -> END
 """
 
 from __future__ import annotations
@@ -22,10 +22,12 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
 from app.agent.context import load_profile
+from app.agent.help import help_text
 from app.agent.models import AgentResult, Profile
 from app.agent.prompts import NUDGE_AFTER_ERROR, NUDGE_NO_QUERY, build_system_prompt
 from app.agent.state import AgentState
 from app.agent.tools import SchemaCatalog, identity, make_tools
+from app.agent.trace import EVENT_GUARD, EVENT_NUDGE, TraceRecorder, emit
 from app.config import Settings, get_settings
 from app.db import Database
 from app.errors import AgentError, ErrorCode
@@ -38,8 +40,9 @@ log = logging.getLogger("app.agent")
 # Reminders per question when the model answers in text instead of querying.
 MAX_NUDGES = 2
 
-# Name of the AI message written by `refuse`.
+# Names of the AI messages written by `refuse` and `explain`; prompts skip those turns.
 REFUSAL = "refusal"
+HELP = "help"
 
 # Rows of the last query result returned to the caller for display.
 PREVIEW_ROWS = 20
@@ -83,12 +86,21 @@ class Agent:
             "result": None,
         }
 
-    def guard(self, state: AgentState) -> dict[str, Any]:
+    def guard(self, state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+        started = time.perf_counter()
         humans = [m for m in state["messages"] if isinstance(m, HumanMessage)]
         question = str(humans[-1].content) if humans else ""
         previous = str(humans[-2].content) if len(humans) > 1 else ""
         profile = Profile.model_validate(state["profile"])
         decision = check_request(question, state["role"], profile, previous)
+        event: dict[str, Any] = {
+            "ms": round((time.perf_counter() - started) * 1000),
+            "intent": "refused" if decision.error else decision.intent,
+            "rule": decision.rule,
+        }
+        if decision.error is not None:
+            event.update(denied=str(decision.error.code), message=decision.error.message)
+        emit(EVENT_GUARD, event, config)
         if decision.error is not None:
             return {"intent": "refused", "error": decision.error.to_dict()}
         return {"intent": decision.intent}
@@ -106,6 +118,8 @@ class Agent:
         if nudge is None:
             return {"messages": [reply]}
         # Ask once more; the rejected reply and the reminder are not kept in history.
+        reason = "no_query" if nudge == NUDGE_NO_QUERY else "sql_error"
+        emit(EVENT_NUDGE, {"reason": reason}, config)
         retry = self.llm.invoke([*history, reply, HumanMessage(nudge)], config)
         return {"messages": [retry], "nudge_count": state.get("nudge_count", 0) + 1}
 
@@ -204,6 +218,14 @@ class Agent:
             }
         }
 
+    def explain(self, state: AgentState) -> dict[str, Any]:
+        answer = help_text(state["role"], Profile.model_validate(state["profile"]))
+        return {
+            # Named so later prompts leave this long fixed text out.
+            "messages": [AIMessage(answer, name=HELP)],
+            "result": {"status": "ok", "answer": answer},
+        }
+
     def refuse(self, state: AgentState) -> dict[str, Any]:
         error = state["error"] or AgentError(ErrorCode.INVALID_SQL).to_dict()
         return {
@@ -216,7 +238,9 @@ class Agent:
 
     @staticmethod
     def _after_guard(state: AgentState) -> str:
-        return "refuse" if state.get("error") else "agent"
+        if state.get("error"):
+            return "refuse"
+        return "help" if state.get("intent") == "help" else "agent"
 
     @staticmethod
     def _after_agent(state: AgentState) -> str:
@@ -235,13 +259,15 @@ class Agent:
         graph.add_node("tools", self.call_tools)
         graph.add_node("respond", self.respond)
         graph.add_node("refuse", self.refuse)
+        graph.add_node("help", self.explain)
         graph.add_edge(START, "load_context")
         graph.add_edge("load_context", "guard")
-        graph.add_conditional_edges("guard", self._after_guard, ["agent", "refuse"])
+        graph.add_conditional_edges("guard", self._after_guard, ["agent", "help", "refuse"])
         graph.add_conditional_edges("agent", self._after_agent, ["tools", "respond"])
         graph.add_conditional_edges("tools", self._after_tools, ["agent", "refuse"])
         graph.add_edge("respond", END)
         graph.add_edge("refuse", END)
+        graph.add_edge("help", END)
         return graph
 
     # -- entry point --------------------------------------------------------------
@@ -256,7 +282,9 @@ class Agent:
     ) -> AgentResult:
         """Answer one question and write one summary log line for it."""
         request_id = request_id or uuid.uuid4().hex
+        recorder = TraceRecorder()
         config: RunnableConfig = {
+            "callbacks": [recorder],
             "configurable": {"user_id": user_id, "role": role, "thread_id": thread_id},
             "recursion_limit": 25,
             # LangSmith: one named trace per question, filterable by role and session.
@@ -286,6 +314,7 @@ class Agent:
             log_request(summary)
             raise
         result = AgentResult.model_validate(state["result"])
+        result.trace = recorder.trace(self.settings.llm_label())
         preview = state.get("last_preview") or {}
         summary.update(
             intent=state.get("intent"),
@@ -296,6 +325,9 @@ class Agent:
             truncated=preview.get("truncated"),
             retries=state.get("retry_count", 0),
             nudges=state.get("nudge_count", 0),
+            llm_calls=result.trace.llm_calls,
+            llm_ms=result.trace.llm_ms,
+            db_ms=result.trace.db_ms,
             latency_ms=round((time.perf_counter() - started) * 1000),
         )
         log_request(summary)
@@ -317,7 +349,7 @@ def prompt_history(messages: list[Any], max_turns: int) -> list[Any]:
     kept = [
         turn
         for turn in turns[:-1]
-        if not any(isinstance(m, AIMessage) and m.name == REFUSAL for m in turn)
+        if not any(isinstance(m, AIMessage) and m.name in (REFUSAL, HELP) for m in turn)
     ]
     kept = kept[-(max_turns - 1) :] if max_turns > 1 else []
     return [m for turn in [*kept, turns[-1]] for m in turn] if turns else []
