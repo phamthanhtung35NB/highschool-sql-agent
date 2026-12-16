@@ -251,6 +251,7 @@ Span `postgres` chỉ ghi tên cột, số dòng và cờ bị cắt, **không g
 - Sai mật khẩu và tên đăng nhập không tồn tại trả cùng một lỗi, cùng thời gian xử lý (luôn chạy bcrypt), để không dò được tên đăng nhập.
 - Agent từ chối (`denied`) vẫn là HTTP 200 vì đó là một câu trả lời hợp lệ; dùng session của người khác trả HTTP 403 `SESSION_NOT_OWNED`.
 - Session và lịch sử hội thoại lưu trong database `agent_memory` (mục 5), còn nguyên sau khi khởi động lại API.
+- Mọi request và response được định nghĩa bằng model Pydantic trong `app/api/schemas.py`; Swagger UI ở `/docs` lấy mô tả, ví dụ và các mã lỗi (401, 403, 422) từ đó.
 - Chạy: `uv run uvicorn app.api.main:app --port 8020`.
 
 ## 8. Cấu hình và triển khai
@@ -321,7 +322,7 @@ app/
     guard.py            # luật từ chối sớm
     validator.py        # kiểm tra SQL bằng sqlglot
   api/                  # FastAPI
-    main.py  auth.py  sessions.py
+    main.py  auth.py  sessions.py  schemas.py
 scripts/
   run_eval.py
 notebooks/
