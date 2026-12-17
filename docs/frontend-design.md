@@ -22,38 +22,38 @@ Ngoài phạm vi: thêm, sửa, xóa dữ liệu; biểu đồ; quản trị tà
 | Kiểm tra mã | oxlint (mặc định của template Vite), chỉ bật luật bắt lỗi chạy thật (`no-undef`, `rules-of-hooks`...) | `vite build` không bắt biến chưa khai báo; `npm run build` chạy lint trước |
 | Phục vụ bản build | nginx trong Docker, chuyển tiếp `/api` tới backend | Cùng origin nên không cần CORS |
 
-Không thêm thư viện hiển thị: câu trả lời hiện dạng văn bản giữ xuống dòng, SQL được tô màu bằng một hàm tách token nhỏ (không chèn HTML).
+Không thêm thư viện hiển thị: câu trả lời được render bằng một bộ Markdown nhỏ tự viết (`Markdown.jsx`: đoạn văn, in đậm, `code`, danh sách, bảng; dựng phần tử React, không chèn HTML nên output của model không chèn được mã), SQL được tô màu bằng một hàm tách token nhỏ.
 
 ## 3. Màn hình
 
 ### 3.1 Đăng nhập (`/dang-nhap`)
 
 - Form tên đăng nhập, mật khẩu.
-- Các thẻ tài khoản demo (Ban giám hiệu, Giáo viên, hai Học sinh), bấm là đăng nhập thật bằng tài khoản đó (mật khẩu demo của dữ liệu mẫu); vai trò vẫn đến từ JWT, giao diện không tự gửi vai trò. Nút "Đổi vai trò" ở màn hỏi đáp đưa về đây.
+- Các thẻ tài khoản demo (Ban giám hiệu, Giáo viên, hai Học sinh), bấm là đăng nhập thật bằng tài khoản đó (mật khẩu demo của dữ liệu mẫu); vai trò vẫn đến từ JWT, giao diện không tự gửi vai trò.
+- Bản demo: khi chưa có token, giao diện **tự đăng nhập tài khoản demo đầu tiên (admin)** để mở thẳng màn hỏi đáp; đổi tài khoản bằng ô chọn trên thanh đầu. Chỉ hợp với dữ liệu giả; bản thật bỏ bước này và luôn qua màn đăng nhập.
 
 ### 3.2 Hỏi đáp (`/`)
 
 ```text
-┌──────────────┬───────────────────────────────────────────────────┐
-│ + Phiên mới  │  Tên người dùng · Vai trò · Lớp            [Thoát] │
-│              │  Phạm vi dữ liệu được xem                          │
-│ Danh sách    ├───────────────────────────────────────────────────┤
-│ phiên        │  Câu hỏi                                           │
-│              │  Câu trả lời                                       │
-│              │    ▸ SQL đã chạy (số dòng · thời gian)             │
-│              │    ▸ Bảng kết quả                                  │
-│              │  Thẻ từ chối: mã lỗi + thông báo                   │
-│              ├───────────────────────────────────────────────────┤
-│              │  [Gợi ý câu hỏi theo vai trò]                      │
-│              │  [ Nhập câu hỏi…                          ] [Gửi] │
-└──────────────┴───────────────────────────────────────────────────┘
+┌────────────┬─────────────────────────────────────────┬───────────────┐
+│ + Phiên mới│ Tên · Vai trò · [Vai trò: ▾]  [Ẩn log] │ Trace [lượt▾] │
+│            │ Phạm vi dữ liệu được xem                │               │
+│ Danh sách  ├─────────────────────────────────────────┤ Tổng hợp      │
+│ phiên      │ Câu hỏi (bấm để xem trace lượt này)     │ Đường đi      │
+│            │ Câu trả lời                             │ 1 load_context│
+│            │   ▸ SQL đã chạy · ▸ Bảng kết quả        │ → 2 guard → … │
+│            │ Thẻ từ chối: mã lỗi + thông báo         │ Dòng thời gian│
+│            ├─────────────────────────────────────────┤ (thác nước)   │
+│            │ [Gợi ý câu hỏi theo vai trò]            │               │
+│            │ [ Nhập câu hỏi…                 ] [Gửi] │ model · id    │
+└────────────┴─────────────────────────────────────────┴───────────────┘
 ```
 
 | Thành phần | Nội dung |
 | --- | --- |
 | Thanh đầu | Tên, vai trò, lớp (học sinh) hoặc lớp chủ nhiệm / lớp đang dạy (giáo viên) |
 | Danh sách phiên | Tạo phiên mới; chọn phiên cũ để xem lại và hỏi tiếp. "Phiên mới" chỉ là màn hình trống, phiên được tạo trên server khi gửi câu hỏi đầu, nên không sinh phiên rỗng; nút bị khóa khi phiên hiện tại chưa có câu hỏi. Phiên chưa có câu hỏi (do bản cũ tạo) bị ẩn |
-| Tin nhắn trả lời | Câu trả lời dạng Markdown; khối thu gọn "SQL đã chạy" có tô màu cú pháp; bảng kết quả (tối đa 20 dòng đầu); số dòng, thời gian xử lý |
+| Tin nhắn trả lời | Câu trả lời render Markdown cơ bản (model hay trả bảng, in đậm); khối thu gọn "SQL đã chạy" có tô màu cú pháp; bảng kết quả (tối đa 20 dòng đầu); số dòng, thời gian xử lý |
 | Thẻ từ chối | Màu cam khi `status = denied`, đỏ khi `error`; hiện mã lỗi (`FORBIDDEN_WRITE`, `FORBIDDEN_SCOPE`...) và thông báo |
 | Gợi ý câu hỏi | Theo vai trò, gồm cả câu minh họa bị từ chối |
 | Trạng thái chờ | Đồng hồ đếm giây và nút hủy (mục 6) |
@@ -68,9 +68,9 @@ Vẽ đúng dữ liệu backend ghi (`system-design.md` mục 6.1), không tự 
 | --- | --- |
 | Chọn lượt | Danh sách câu hỏi của phiên; mặc định lượt mới nhất; bấm vào câu hỏi trong khung chat cũng chọn lượt đó |
 | Tổng hợp | Tổng thời gian; thanh tỉ lệ LLM / database / còn lại; số lời gọi LLM, token vào/ra, số câu SQL, số lần sửa, số lần nhắc; tên model |
-| Đường đi | Từng node theo đúng thứ tự đã chạy, đánh số (`1 load_context → 2 guard → 3 agent → 4 tools → 5 agent…`), không gộp node lặp lại. Bấm một node để mở dialog chi tiết |
+| Đường đi | Từng node theo đúng thứ tự đã chạy, đánh số (`1 load_context → 2 guard → 3 select_schema → 4 agent → 5 tools → 6 agent…`), không gộp node lặp lại. Bấm một node để mở dialog chi tiết |
 | Thác nước | Mỗi bước một dòng: tên (thụt lề theo bước cha), thanh đặt theo `start_ms` và `duration_ms` trên trục thời gian của lượt, màu theo loại (node, LLM, tool, validator, database, guard), đỏ khi lỗi |
-| Chi tiết | Bấm một dòng để xem chi tiết của bước: SQL, token, mã lỗi, luật guard. Với node: hai cột Input / Output; tin nhắn hiện theo loại (người hỏi, model, tool) kèm tool call và SQL, các trường state hiện dạng bảng |
+| Chi tiết | Bấm dòng của bước con (LLM, tool, validator, database, guard) để mở chi tiết ngay dưới dòng: SQL, token, mã lỗi, luật guard. Bấm dòng node thì mở dialog chi tiết node (dưới) |
 
 Lượt đang chờ hiện đồng hồ; lượt cũ không có trace hiện "Lượt này chưa có trace".
 
@@ -104,7 +104,10 @@ frontend/
       auth/LoginPage.jsx         # thẻ chọn vai trò + form đăng nhập
       chat/ChatPage.jsx          # danh sách phiên, tin nhắn, gợi ý, ô nhập, trạng thái chờ
       chat/ResultParts.jsx       # thẻ trả lời, thẻ từ chối, khối SQL, bảng kết quả
+      chat/Markdown.jsx          # render Markdown cơ bản của câu trả lời, không chèn HTML
       chat/LogPanel.jsx          # panel trace: tổng hợp, đường đi, thác nước
+      chat/NodeDialog.jsx        # dialog node: sơ đồ graph, các lần chạy, gửi vào model, bảng được chọn
+      chat/TraceParts.jsx        # khối dùng chung: định dạng, tin nhắn, input/output
       chat/api.js
     utils/format.js      # định dạng số, thời gian; tách token SQL
     styles/              # base.css (biến màu), app.css
@@ -125,7 +128,7 @@ Frontend không bao giờ gửi `role` hay `user_id`: backend lấy từ JWT.
 
 ## 6. Xác thực và chờ phản hồi
 
-- Token lưu trong `sessionStorage` (mất khi đóng tab); API trả 401 thì xóa token và về trang đăng nhập.
+- Token lưu trong `sessionStorage` (mất khi đóng tab); API trả 401 thì xóa token và về trang đăng nhập (bản demo tự đăng nhập lại tài khoản demo khi tải lại trang).
 - Model chạy trên CPU có thể mất 20–90 giây mỗi câu: hiện đồng hồ đếm giây, cho phép hủy (`AbortController`), timeout phía trình duyệt 180 giây.
 - nginx: `proxy_read_timeout` dài hơn timeout của trình duyệt để không trả 504 khi backend vẫn đang xử lý.
 - Không lưu câu trả lời hay dữ liệu học sinh vào `localStorage`.
@@ -139,5 +142,5 @@ Frontend không bao giờ gửi `role` hay `user_id`: backend lấy từ JWT.
 
 ## 8. Kiểm thử
 
-- `npm run build` chạy ESLint rồi mới build.
+- `npm run build` chạy oxlint rồi mới build.
 - Danh sách kiểm tra tay theo vai trò (đăng nhập, hỏi, hỏi tiếp, bị từ chối, đổi phiên, hết hạn token) — dùng lại kịch bản video.

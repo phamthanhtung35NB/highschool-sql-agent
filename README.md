@@ -42,13 +42,13 @@ Tổng cộng 13 bảng, có khóa ngoại, ràng buộc `UNIQUE` và `CHECK` (v
 | --- | --- | --- |
 | Ngôn ngữ | Python 3.12 | Toàn bộ backend và agent |
 | Agent framework | LangGraph, LangChain | Xây dựng workflow agent dạng graph, quản lý tool calling |
-| LLM | Ollama tự host (`langchain-ollama`), mặc định `qwen2.5:3b`; chọn máy chạy model (CPU máy này, GPU laptop) hoặc Google Gemini bằng profile trong `config/config.yaml` | Hiểu câu hỏi, sinh SQL, diễn đạt câu trả lời |
+| LLM | Chọn bằng profile trong `config/config.yaml`, không sửa code: Ollama tự host (`qwen2.5:3b`, CPU máy này hoặc GPU laptop), Google Gemini, hoặc API chuẩn OpenAI như GLM-5.3-Flash qua FPT AI (`langchain-openai`) | Hiểu câu hỏi, sinh SQL, diễn đạt câu trả lời |
 | Database | PostgreSQL 16 (Docker) | Lưu dữ liệu trường học; Row-Level Security và role chỉ đọc |
 | SQL validation | sqlglot | Phân tích cú pháp SQL, chặn câu lệnh ghi, DDL và hàm ngoài allowlist |
 | Memory | LangGraph `PostgresSaver` | Lưu hội thoại theo từng session trên database riêng |
 | API | FastAPI | Endpoint đăng nhập, tạo session, chat |
 | Xác thực | JWT | Định danh người dùng và vai trò cho mỗi request |
-| Tracing | LangSmith | Theo dõi workflow, tool call, SQL, latency |
+| Tracing | Trace trong app + LangSmith | Mỗi câu trả lời kèm trace (node, input/output, lời gọi LLM, tool, SQL, thời gian), giao diện vẽ thành dòng thời gian và sơ đồ graph; LangSmith để xem sâu |
 | Logging | JSON log | Log cục bộ cho từng request |
 | Quản lý package | uv | Cài đặt và khóa phiên bản dependency |
 | Kiểm thử | pytest | Test validator, phân quyền và bộ câu hỏi đánh giá |
@@ -57,6 +57,10 @@ Tổng cộng 13 bảng, có khóa ngoại, ràng buộc `UNIQUE` và `CHECK` (v
 
 ```text
 load_context -> guard --(vi phạm)--> refuse
+                  |  \
+                  |   --(hỏi khả năng)--> help
+                  v
+            select_schema
                   |
                   v
                 agent <----> tools
@@ -66,9 +70,10 @@ load_context -> guard --(vi phạm)--> refuse
 ```
 
 - **load_context**: nạp thông tin người dùng, vai trò và lịch sử hội thoại của session.
-- **guard**: luật cố định trên câu hỏi và hồ sơ người hỏi, từ chối sớm yêu cầu ghi dữ liệu, đổi quyền qua tin nhắn hoặc vượt phạm vi, trước khi gọi model.
+- **guard**: luật cố định trên câu hỏi và hồ sơ người hỏi, từ chối sớm yêu cầu ghi dữ liệu, đổi quyền qua tin nhắn hoặc vượt phạm vi, trước khi gọi model; câu hỏi "bạn làm được gì" sang `help` (câu trả lời viết sẵn).
+- **select_schema**: chọn các bảng câu hỏi cần và bảng để nối chúng (từ `COMMENT` và khóa ngoại), để prompt không phình theo số bảng của database.
 - **agent / tools**: LLM chọn tool (`list_tables`, `get_table_schema`, `run_sql_query`), sinh SQL và đọc kết quả.
-- **respond / refuse**: trả câu trả lời kèm phạm vi dữ liệu, hoặc trả lỗi có mã rõ ràng.
+- **respond / refuse**: trả câu trả lời kèm SQL và bảng kết quả, hoặc trả lỗi có mã rõ ràng.
 
 Bảo mật được thực hiện nhiều lớp: vai trò lấy từ JWT (không lấy từ nội dung chat), guard từ chối sớm theo luật, SQL validator nằm bên trong tool thực thi, và ở tầng database mỗi vai trò dùng một login chỉ có quyền `SELECT` kết hợp Row-Level Security. Lịch sử hội thoại lưu ở một database riêng mà các login của agent không truy cập được.
 
@@ -78,7 +83,7 @@ Bảo mật được thực hiện nhiều lớp: vai trò lấy từ JWT (khôn
 
 - Docker và Docker Compose
 - Python 3.12 và [uv](https://docs.astral.sh/uv/)
-- [Ollama](https://ollama.com) với model `qwen2.5:3b` (chạy được trên CPU), hoặc Google Gemini API key
+- Một nguồn model: [Ollama](https://ollama.com) với `qwen2.5:3b` (chạy được trên CPU), hoặc khóa API của FPT AI Marketplace / Google Gemini
 - Node.js 20+ (chỉ cần cho giao diện web)
 - Tùy chọn: LangSmith API key để xem trace
 
@@ -89,7 +94,7 @@ Bảo mật được thực hiện nhiều lớp: vai trò lấy từ JWT (khôn
 cp .env.example .env
 
 # 2. Model
-ollama pull qwen2.5:3b            # model của profile mặc định; xem mục Cấu hình để dùng GPU laptop hoặc Gemini
+ollama pull qwen2.5:3b            # cho profile local-cpu / laptop-gpu; profile fpt chỉ cần FPT_API_KEY (mục Cấu hình)
 
 # 3. Database: schema, login theo vai trò, Row-Level Security, database agent_memory
 docker compose up -d
@@ -113,6 +118,8 @@ Cấu hình không bí mật nằm ở [`config/config.yaml`](config/config.yaml
 
 Model được chọn bằng **profile**: mỗi profile ghi máy chạy model, tên model và tham số (`temperature`, `num_ctx`, `top_p`, `keep_alive`...).
 
+Profile mặc định trong file là **`fpt`** (cần `FPT_API_KEY` trong `.env`). Không có khóa thì đặt `LLM_PROFILE=local-cpu` trong `.env` (cần Ollama với `qwen2.5:3b`).
+
 | Profile | Dùng khi |
 | --- | --- |
 | `local-cpu` | Ollama trên máy này, chỉ CPU |
@@ -128,7 +135,7 @@ LLM_PROFILE=laptop-gpu docker compose up -d api
 
 ### Chạy toàn bộ bằng Docker
 
-Cần Docker và Ollama trên máy (đã `ollama pull qwen2.5:3b`); không cần cài Python hay Node.
+Cần Docker và một nguồn model: `FPT_API_KEY` trong `.env` (profile mặc định `fpt`), hoặc Ollama trên máy (`ollama pull qwen2.5:3b`) kèm `LLM_PROFILE=local-cpu`. Không cần cài Python hay Node.
 
 ```bash
 cp .env.example .env                          # điền mật khẩu và JWT_SECRET như bước 1
@@ -186,15 +193,15 @@ Bộ đánh giá (`tests/eval_questions.yaml`) chạy SQL của agent bằng đ�
 config/      config.yaml: profile LLM (CPU máy này, GPU laptop, Gemini, FPT AI) và cấu hình không bí mật
 db/          schema, mô tả bảng, login theo vai trò, RLS, database agent_memory, seed
 app/
-  agent/     graph LangGraph, state, hồ sơ người hỏi, tools, prompt
+  agent/     graph LangGraph, state, hồ sơ người hỏi, tools, prompt, chọn schema, trace
   security/  bảng được phép theo vai trò, guard, SQL validator
   api/       FastAPI: đăng nhập, phiên, hỏi đáp
   config.py  db.py  llm.py  memory.py  observability.py  cli.py
 frontend/    giao diện web React + Vite
 notebooks/   notebook demo gọi API
-scripts/     chạy bộ đánh giá
+scripts/     bộ đánh giá (run_eval.py), đo chọn schema theo số bảng (schema_scale.py)
 tests/       pytest và bộ câu hỏi đánh giá
-docs/        tài liệu thiết kế, báo cáo kỹ thuật
+docs/        tài liệu thiết kế, báo cáo kỹ thuật, hướng phát triển
 ```
 
 ## Tài liệu
@@ -204,3 +211,4 @@ docs/        tài liệu thiết kế, báo cáo kỹ thuật
 - [Thiết kế hệ thống](docs/system-design.md): kiến trúc agent, phân quyền và bảo mật, ngữ cảnh hội thoại, tracing, API.
 - [Thiết kế frontend](docs/frontend-design.md): màn hình, giao tiếp API, cách chạy.
 - [Báo cáo kỹ thuật](docs/report.md).
+- [Hướng phát triển](docs/roadmap.md): các hướng đã cân nhắc nhưng chưa làm (database lớn hơn, độ chính xác, bảo mật, vận hành).

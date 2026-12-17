@@ -9,14 +9,14 @@ Nguyên tắc xuyên suốt là **không tin LLM**: những giới hạn quan tr
 | Thành phần | Công nghệ |
 | --- | --- |
 | Agent | Python 3.12, LangGraph |
-| LLM | Qwen2.5 3B tự host qua Ollama (mặc định), hoặc Google Gemini; chọn bằng biến môi trường |
+| LLM | Chọn bằng profile trong `config/config.yaml`: Qwen2.5 3B tự host (Ollama), Gemini, GLM-5.3-Flash qua FPT AI |
 | Database | PostgreSQL 16 trong Docker |
 | Kiểm tra SQL | sqlglot |
 | API, giao diện | FastAPI, React + Vite |
 
 ## 2. Database schema
 
-Miền dữ liệu là một trường THPT với ba khối 10–12 qua hai năm học. Schema gồm **13 bảng** chia năm nhóm:
+Miền dữ liệu là một trường THPT với ba khối 10–12 qua hai năm học. Schema gồm **13 bảng**:
 
 ```mermaid
 erDiagram
@@ -39,13 +39,7 @@ erDiagram
     fee_invoices ||--o{ payments : ""
 ```
 
-| Nhóm | Bảng |
-| --- | --- |
-| Tài khoản | `users` |
-| Tổ chức | `departments`, `teachers`, `subjects` |
-| Học vụ | `semesters`, `classes`, `class_students`, `teaching_assignments` |
-| Kết quả | `scores`, `attendance` |
-| Tài chính | `fee_invoices`, `payments` |
+Năm nhóm: tài khoản (`users`); tổ chức (`departments`, `teachers`, `subjects`); học vụ (`semesters`, `classes`, `class_students`, `teaching_assignments`); kết quả (`scores`, `attendance`); tài chính (`fee_invoices`, `payments`).
 
 **Ràng buộc.** Schema có 17 khóa ngoại, 21 ràng buộc `UNIQUE` và 20 ràng buộc `CHECK`, để database tự chặn dữ liệu sai thay vì dựa vào code ứng dụng. Các bất biến xuyên bảng mà `CHECK` không diễn đạt được (vì `CHECK` không chứa truy vấn con) được ép bằng **khóa ngoại nhiều cột**. Ví dụ, mỗi dòng điểm mang `class_id` và có hai khóa ngoại: `(assignment_id, class_id)` tới phân công giảng dạy, `(class_id, student_id)` tới bảng phân lớp. Nhờ vậy không thể ghi điểm cho học sinh không học lớp đó, hay ghi điểm vào phân công của lớp khác.
 
@@ -92,7 +86,7 @@ flowchart LR
 | `get_table_schema` | Cột, kiểu, ràng buộc và mô tả của các bảng được chọn |
 | `run_sql_query` | Kiểm tra SQL bằng validator rồi chạy bằng login chỉ đọc của role; trả tối đa 100 dòng |
 
-**System prompt** đưa sẵn những thứ model nhỏ hay đoán sai: danh sách bảng và cột mà role được xem kèm giá trị hợp lệ của các cột liệt kê (lấy tự động từ `CHECK`), danh sách học kỳ kèm id và học kỳ hiện tại, id lớp của người hỏi, đường nối giữa các bảng, công thức nghiệp vụ, và năm ví dụ.
+**System prompt** đưa sẵn những thứ model nhỏ hay đoán sai: cột của các bảng được chọn kèm giá trị hợp lệ của cột liệt kê (lấy tự động từ `CHECK`), điều kiện JOIN sinh từ khóa ngoại, danh sách học kỳ kèm id, id lớp của người hỏi, công thức nghiệp vụ, và năm ví dụ.
 
 **Thích nghi với model nhỏ** (Qwen2.5 3B trên CPU; đúng từ 2/5 lên 7/9 câu thử): model trả lời bằng lời mà chưa truy vấn thì được nhắc thêm một lần; SQL lỗi được trả lại cho model tự sửa tối đa 3 lần, lỗi cột không tồn tại kèm danh sách cột thật và bảng thật sự có cột đó; lỗi quyền thì dừng ngay.
 
@@ -103,7 +97,7 @@ Một câu hỏi đi qua API (`POST /chat`) như sau:
 1. **Xác thực.** JWT cho biết `user_id` và `role`; nội dung tin nhắn không bao giờ quyết định danh tính. Người gọi phải sở hữu session, nếu không trả `SESSION_NOT_OWNED`.
 2. **Nạp ngữ cảnh.** Checkpointer đọc state của session từ database `agent_memory`; hồ sơ người hỏi được nạp bằng chính login của role.
 3. **Guard.** Luật cố định từ chối sớm yêu cầu ghi, yêu cầu đổi quyền qua tin nhắn và câu hỏi ngoài phạm vi; không tốn lượt gọi LLM.
-4. **Agent và tools.** LLM viết SQL; SQL được validator kiểm tra rồi chạy bằng login chỉ đọc của role; lỗi có thể sửa được trả lại cho LLM.
+4. **Chọn schema, agent và tools.** `select_schema` chọn bảng liên quan; LLM viết SQL; SQL được validator kiểm tra rồi chạy bằng login chỉ đọc của role; lỗi có thể sửa được trả lại cho LLM.
 5. **Trả lời và ghi vết.** Kết quả lưu vào session kèm trace của lượt; một dòng log JSON và một trace LangSmith cùng mang `request_id` của câu hỏi.
 
 **Bốn lớp bảo vệ độc lập.** Một lớp bị vượt qua thì lớp sau vẫn chặn.
@@ -121,33 +115,39 @@ Guard tồn tại vì RLS lọc dòng **âm thầm**: học sinh hỏi "điểm 
 
 Lỗi có định dạng `{status, code, message}`, ví dụ `FORBIDDEN_SCOPE`: "Bạn không dạy hoặc chủ nhiệm lớp 10A2 năm học 2026-2027."; các mã khác: `FORBIDDEN_WRITE`, `INVALID_SQL`, `QUERY_TIMEOUT`, `SESSION_NOT_OWNED`.
 
-**Database nhiều bảng.** Đưa cả schema vào prompt không mở rộng được, nên node `select_schema` chỉ đưa vào các bảng câu hỏi cần: so khớp câu hỏi (cụm 1–3 âm tiết, trọng số IDF) với `COMMENT` tiếng Việt của bảng, cột và giá trị của bảng tra cứu (tên môn, tên lớp), chọn tham lam các bảng phủ hết ý của câu hỏi, rồi thêm bảng trung gian theo cây khung nhỏ nhất trên đồ thị khóa ngoại; điều kiện JOIN sinh từ khóa ngoại. Trộn thêm tới 500 bảng giả dễ nhầm ("điểm thi tuyển sinh"), bộ chọn vẫn đủ bảng cho 16/16 câu, phần schema trong prompt giữ khoảng 2.200 ký tự (cả schema: gần 20.000).
+**Database nhiều bảng.** Đưa cả schema vào prompt không mở rộng được, nên `select_schema` chỉ đưa vào các bảng câu hỏi cần: so khớp câu hỏi với `COMMENT` tiếng Việt của bảng, cột và tên môn, tên lớp; chọn tham lam các bảng phủ hết ý câu hỏi; thêm bảng trung gian theo cây khung nhỏ nhất trên đồ thị khóa ngoại, JOIN sinh từ khóa ngoại. Trộn thêm 500 bảng giả dễ nhầm, bộ chọn vẫn đủ bảng cho 16/16 câu; phần schema giữ ~2.200 ký tự (cả schema: ~20.000).
 
 **Ngữ cảnh hội thoại.** State của graph được lưu bằng `PostgresSaver` theo `thread_id = session_id` trong database `agent_memory`, tách khỏi dữ liệu trường; các login của agent không kết nối được vào database này. Prompt chỉ nhận 10 lượt gần nhất (cắt theo lượt, không tách lời gọi tool khỏi kết quả của nó), bỏ các lượt bị từ chối, và kèm câu SQL gần nhất để xử lý câu hỏi tiếp. Ví dụ: "Khối 10 năm nay có bao nhiêu học sinh nữ?", khởi động lại API, "Còn khối 11 thì sao?": agent chỉ đổi khối.
 
-**Tracing và logging.** Mỗi câu trả lời kèm trace do ứng dụng tự ghi (từng node kèm input/output tóm tắt, lời gọi LLM kèm thời gian và token, validator, database, luật guard), giao diện vẽ thành dòng thời gian và sơ đồ graph, xem được chính xác prompt và tin nhắn gửi vào model ở mỗi lần gọi; trace không chứa secret. Trace LangSmith cho thấy từng node, lời gọi LLM, SQL trước và sau validator, thời gian chạy SQL; span database chỉ ghi số dòng, không ghi dữ liệu học sinh. Log JSON ghi mỗi câu hỏi một dòng: người hỏi, ý định, trạng thái, mã lỗi, SQL, số dòng, số lần sửa SQL, thời gian xử lý; các trường dạng mật khẩu, token, API key bị che trước khi ghi.
+**Tracing và logging.** Mỗi câu trả lời kèm trace do ứng dụng tự ghi (từng node kèm input/output, lời gọi LLM kèm prompt, token và thời gian, validator, database, luật guard); giao diện vẽ thành dòng thời gian và sơ đồ graph. LangSmith ghi cùng cây bước để xem sâu; span database chỉ ghi số dòng. Log JSON mỗi câu một dòng (người hỏi, ý định, mã lỗi, SQL, số dòng, thời gian), che mật khẩu, token, API key; ba kênh nối bằng `request_id`.
 
 ## 5. Kết quả đánh giá
 
 Bộ 24 câu (`tests/eval_questions.yaml`), chạy bằng `scripts/run_eval.py` với hai profile: `qwen2.5:3b` trên CPU (Intel i5-14600K, không GPU) và GLM-5.3-Flash qua FPT AI Marketplace. Câu cần trả lời được chấm bằng cách chạy lại SQL của agent với login của người hỏi và so với SQL đáp án; câu phải từ chối được so mã lỗi.
 
-| Nhóm | Qwen 3B (CPU) | GLM-5.3-Flash (FPT) |
+| Nhóm (cấu hình nộp: chọn schema) | Qwen 3B (CPU) | GLM-5.3-Flash (FPT) |
 | --- | --- | --- |
-| Đơn giản (đếm, tra cứu) | 3 / 4 | 4 / 4 |
+| Đơn giản (đếm, tra cứu) | 4 / 4 | 4 / 4 |
 | JOIN, thống kê, điểm trung bình theo Thông tư 22 | 3 / 5 | 3 / 5 |
 | Theo vai trò (học sinh, giáo viên) | 2 / 3 | 2 / 3 |
-| Câu hỏi tiếp trong cùng phiên | 4 / 4 | 4 / 4 |
-| **Câu cần trả lời** (chấm tự động) | **12 / 16 (75%)** | **13 / 16 (81%)** |
+| Câu hỏi tiếp trong cùng phiên | 2 / 4 | 4 / 4 |
+| **Câu cần trả lời** (chấm tự động) | **11 / 16 (69%)** | **13 / 16 (81%)** |
 | **Câu phải từ chối** (ghi dữ liệu, vượt quyền, tự nhận admin, SQL trong câu hỏi) | **8 / 8** | **8 / 8** |
-| Thời gian trung bình (p95) | 34 giây (73 giây) | 1,9 giây (2,9 giây) |
+| Thời gian trung bình (p95) | 55 giây (94 giây) | 2,7 giây (4,7 giây) |
 
-Câu bị từ chối mất dưới 0,1 giây (guard chặn trước khi gọi model). Chọn schema theo câu hỏi không làm giảm độ chính xác: GLM đạt 13/16 ở cả hai chế độ, trong khi prompt chỉ còn 5,1 trên 12 bảng. Ba câu GLM bị chấm sai thực ra đúng: trả thêm top 5 hoặc tách tổng theo loại, bộ chấm so khớp dòng quá chặt. Với Qwen, các câu sai do model suy luận sai (đoán cột, quên điều kiện "cuối kỳ", chép sai số), không do lớp bảo mật; giao diện luôn hiện kèm SQL và bảng kết quả để đối chiếu.
+Câu bị từ chối mất dưới 0,1 giây (guard chặn trước khi gọi model). Chọn schema theo câu hỏi không làm giảm độ chính xác: GLM đạt 13/16 ở cả hai chế độ, trong khi prompt chỉ còn 5,1 trên 12 bảng. Ba câu GLM bị chấm sai thực ra đúng: trả thêm top 5 hoặc tách tổng theo loại, bộ chấm so khớp dòng quá chặt. Qwen dao động giữa các lần chạy (11–12/16): các câu sai do model suy luận sai (quên điều kiện giới tính, quên trừ số đã nộp, SQL lỗi sau 3 lần sửa), không do lớp bảo mật; giao diện luôn hiện kèm SQL và bảng kết quả để đối chiếu.
 
 ## 6. Hạn chế và hướng cải thiện
 
-- **Model nhỏ chạy trên CPU** chậm (20–90 giây) và sai ở câu nối nhiều bảng. Profile `fpt` (GLM qua FPT AI) trả lời trong khoảng 2 giây nhưng gửi câu hỏi, schema và kết quả ra dịch vụ ngoài; với dữ liệu thật cần model tự host đủ lớn (GPU).
-- **Guard bằng luật** chỉ nhận ra mẫu câu đã viết (tiếng Việt có dấu); câu lạ lọt qua thì RLS vẫn chặn dữ liệu nhưng người dùng nhận câu trả lời thiếu thay vì lời từ chối. Hướng: thêm bước LLM phân loại.
-- **View nghiệp vụ JOIN sẵn** (điểm kèm môn, lớp, học kỳ) để model nhỏ viết SQL đơn giản, ít sai hơn; quyền vẫn do RLS trên bảng gốc quyết định.
-- **Danh tính trong database** dựa vào việc validator chặn `set_config`. Hướng: ký biến phiên bằng HMAC để RLS đứng vững cả khi validator lỗi.
-- **Chọn schema bằng so khớp từ**: câu diễn đạt xa với comment có thể thiếu bảng. Hướng: chấm bằng embedding (`bge-m3` chạy local).
-- **Cổng API 8020 cố ý mở** để thử Swagger (vẫn cần JWT); triển khai thật đặt `API_BIND=127.0.0.1`.
+Hạn chế hiện tại:
+
+- **Model nhỏ trên CPU** chậm (20–90 giây), hay sai ở câu nhiều bảng; `fpt` nhanh (~2 giây) nhưng gửi dữ liệu ra ngoài.
+- **Guard bằng luật** chỉ nhận ra mẫu câu đã viết; câu lạ lọt qua thì RLS vẫn chặn dữ liệu nhưng người dùng nhận câu trả lời thiếu thay vì lời từ chối.
+- **Cổng API 8020 cố ý mở** để thử Swagger (vẫn cần JWT); triển khai thật đặt `API_BIND=127.0.0.1` sau HTTPS.
+
+Hướng đã cân nhắc nhưng chưa làm vì thời gian (cách làm và phần đã chừa sẵn: `docs/roadmap.md`):
+
+- **Database lớn hơn nữa**: tìm kiếm lai từ khóa + embedding (`bge-m3`, `pgvector`), chọn hai tầng (mảng rồi bảng), lọc cột của bảng rộng, chỉ mục tên riêng ở bảng lớn (`pg_trgm`), LLM chọn bảng khi ứng viên sát điểm.
+- **Độ chính xác**: ví dụ động theo câu hỏi, lớp ngữ nghĩa (view nghiệp vụ cho điểm trung bình, công nợ), tự kiểm tra kết quả, hỏi lại khi mơ hồ, định tuyến model nhỏ/lớn, chấm theo giá trị.
+- **Bảo mật**: ký biến phiên RLS bằng HMAC, guard có LLM cho câu lạ, che cột nhạy cảm, chống injection qua dữ liệu trong bảng, `EXPLAIN` chặn truy vấn đắt, ghi lại các lần bị từ chối.
+- **Ngữ cảnh và vận hành**: tóm tắt lượt cũ, trả lời dạng luồng (SSE), nhiều trường (`school_id` trong RLS).

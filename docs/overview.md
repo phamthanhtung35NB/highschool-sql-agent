@@ -51,7 +51,7 @@ Mỗi câu hỏi đi qua bốn chặng. Chặng nào phát hiện vi phạm thì
 | --- | --- | --- |
 | 1. Xác thực | Lấy người dùng và vai trò từ token; kiểm tra phiên thuộc người dùng | Token sai, phiên của người khác |
 | 2. Kiểm tra ý định | Phân loại câu hỏi; so phạm vi với quyền của vai trò | Yêu cầu ghi, hỏi ngoài quyền |
-| 3. Truy vấn | LLM xem schema, sinh SQL; SQL được kiểm tra rồi chạy bằng tài khoản database chỉ đọc của vai trò | SQL vi phạm quy tắc, hết số lần sửa lỗi |
+| 3. Truy vấn | Chọn các bảng liên quan tới câu hỏi; LLM xem schema các bảng đó, sinh SQL; SQL được kiểm tra rồi chạy bằng tài khoản database chỉ đọc của vai trò | SQL vi phạm quy tắc, hết số lần sửa lỗi |
 | 4. Trả lời | Diễn đạt kết quả bằng tiếng Việt, lưu vào lịch sử phiên | — |
 
 Nguyên tắc xuyên suốt: **không tin LLM**. Mọi giới hạn quan trọng (chỉ đọc, phạm vi dữ liệu, giới hạn số dòng, thời gian chạy) đều được ép bằng code và database, không chỉ bằng lời dặn trong prompt.
@@ -62,13 +62,13 @@ Nguyên tắc xuyên suốt: **không tin LLM**. Mọi giới hạn quan trọng
 | --- | --- | --- | --- |
 | 1 | Database | Schema 13 bảng, ràng buộc, dữ liệu mẫu | [database-design.md](database-design.md) |
 | 2 | Phân quyền tầng database | Tài khoản chỉ đọc theo vai trò, Row-Level Security | [system-design.md §4](system-design.md#4-phân-quyền-và-bảo-mật) |
-| 3 | Agent | Graph, tools, prompt, sinh và chạy SQL | [system-design.md §3](system-design.md#3-agent) |
+| 3 | Agent | Graph, tools, prompt, chọn schema theo câu hỏi, sinh và chạy SQL | [system-design.md §3](system-design.md#3-agent) |
 | 4 | Bảo mật tầng ứng dụng | SQL validator, bước kiểm tra ý định, mã lỗi | [system-design.md §4](system-design.md#4-phân-quyền-và-bảo-mật) |
 | 5 | Ngữ cảnh hội thoại | Lưu lịch sử theo phiên, xử lý câu hỏi tiếp theo | [system-design.md §5](system-design.md#5-quản-lý-ngữ-cảnh) |
-| 6 | Tracing và logging | Trace trên LangSmith, log JSON | [system-design.md §6](system-design.md#6-tracing-và-logging) |
+| 6 | Tracing và logging | Trace trong app, trace trên LangSmith, log JSON | [system-design.md §6](system-design.md#6-tracing-và-logging) |
 | 7 | API | Đăng nhập, tạo phiên, hỏi đáp | [system-design.md §7](system-design.md#7-api) |
 | 8 | Đánh giá | Test validator và phân quyền, bộ câu hỏi mẫu | [system-design.md §10](system-design.md#10-kiểm-thử) |
-| 9 | Giao diện web | Đăng nhập, hỏi đáp theo phiên, hiển thị SQL, bảng kết quả, lời từ chối | [frontend-design.md](frontend-design.md) |
+| 9 | Giao diện web | Đăng nhập, hỏi đáp theo phiên, hiển thị SQL, bảng kết quả, lời từ chối, panel trace | [frontend-design.md](frontend-design.md) |
 
 Thứ tự làm: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 9 → 8. Giao diện web (khối 9) chỉ gọi API nên làm sau khối 7. Phân quyền tầng database (khối 2) làm ngay sau schema và trước agent, vì đây là phần dễ sai nhất và là chốt chặn cuối cùng.
 
