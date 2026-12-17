@@ -254,7 +254,8 @@ def test_trace_follows_the_run(db: Database) -> None:
 
     assert trace is not None
     assert trace.path == [
-        "load_context", "guard", "agent", "tools", "agent", "tools", "agent", "respond"
+        "load_context", "guard", "select_schema",
+        "agent", "tools", "agent", "tools", "agent", "respond",
     ]
     assert (trace.llm_calls, trace.sql_runs, trace.sql_errors) == (3, 2, 1)
     kinds = [s.kind for s in trace.steps]

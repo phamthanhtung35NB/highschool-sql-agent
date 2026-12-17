@@ -47,6 +47,11 @@ agent:
   max_rows: 100         # rows returned to the model per query
   max_sql_retries: 3    # attempts to fix a failing query
   history_turns: 10     # conversation turns kept in the prompt
+  # Schema in the prompt. full: every table the role can read. retrieve: only the
+  # tables matched to the question (table/column comments, lookup values) plus the
+  # tables joining them; scales to databases with many tables.
+  schema_mode: retrieve
+  schema_top_k: 5       # tables matched to a question, before adding join tables
 
 api:
   jwt_expire_minutes: 480

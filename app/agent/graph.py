@@ -1,6 +1,7 @@
 """LangGraph workflow.
 
-START -> load_context -> guard -> (refuse | help | agent)
+START -> load_context -> guard -> (refuse | help | select_schema)
+select_schema -> agent
 agent -> (tools | respond)
 tools -> (agent | refuse)
 refuse -> END ; help -> END ; respond -> END
@@ -24,7 +25,13 @@ from pydantic import ValidationError
 from app.agent.context import load_profile
 from app.agent.help import help_text
 from app.agent.models import AgentResult, Profile
-from app.agent.prompts import NUDGE_AFTER_ERROR, NUDGE_NO_QUERY, build_system_prompt
+from app.agent.prompts import (
+    NUDGE_AFTER_ERROR,
+    NUDGE_NO_QUERY,
+    build_system_prompt,
+    full_schema_block,
+    retrieved_schema_block,
+)
 from app.agent.state import AgentState
 from app.agent.tools import SchemaCatalog, identity, make_tools
 from app.agent.trace import EVENT_GUARD, EVENT_NUDGE, TraceRecorder, emit
@@ -74,6 +81,7 @@ class Agent:
             # Stored as a dict: the checkpointer persists the state.
             "profile": load_profile(self.db, role, user_id).model_dump(),
             "intent": None,
+            "schema": None,
             "retry_count": 0,
             "nudge_count": 0,
             # SQL of this turn starts empty; the last SQL that ran moves to previous_sql
@@ -105,11 +113,50 @@ class Agent:
             return {"intent": "refused", "error": decision.error.to_dict()}
         return {"intent": decision.intent}
 
+    def select_schema(self, state: AgentState) -> dict[str, Any]:
+        """Tables this question needs (schema_mode retrieve), or all of them (full)."""
+        role, user_id = state["role"], state["user_id"]
+        tables = list(self.catalog.tables(role, user_id))
+        if self.settings.schema_mode == "full":
+            return {"schema": {"mode": "full", "tables": tables}}
+        humans = [m for m in state["messages"] if isinstance(m, HumanMessage)]
+        question = str(humans[-1].content) if humans else ""
+        previous = str(humans[-2].content) if len(humans) > 1 else ""
+        selection = self.catalog.index(role, user_id).select(
+            question, previous, state.get("previous_sql"), self.settings.schema_top_k
+        )
+        return {
+            "schema": {
+                "mode": "retrieve",
+                "tables": selection.tables,
+                "matched": selection.matched,
+                "referenced": selection.referenced,
+                "added_for_joins": selection.added_for_joins,
+                "joins": selection.joins,
+                "fallback": selection.fallback,
+                "visible": len(tables),
+            }
+        }
+
+    def _schema_block(self, state: AgentState) -> str:
+        role, user_id = state["role"], state["user_id"]
+        schema = state.get("schema") or {}
+        if schema.get("mode") != "retrieve" or schema.get("fallback"):
+            return full_schema_block(self.catalog.overview(role, user_id))
+        return retrieved_schema_block(
+            self.catalog.table_lines(role, user_id),
+            self.catalog.tables(role, user_id),
+            schema["tables"],
+            schema["joins"],
+            self.catalog.index(role, user_id).sql_aliases,
+        )
+
     def agent(self, state: AgentState, config: RunnableConfig) -> dict[str, Any]:
-        schema = self.catalog.overview(state["role"], state["user_id"])
         system = SystemMessage(
             build_system_prompt(
-                Profile.model_validate(state["profile"]), schema, state.get("previous_sql")
+                Profile.model_validate(state["profile"]),
+                self._schema_block(state),
+                state.get("previous_sql"),
             )
         )
         history = [system, *prompt_history(state["messages"], self.settings.history_turns)]
@@ -240,7 +287,7 @@ class Agent:
     def _after_guard(state: AgentState) -> str:
         if state.get("error"):
             return "refuse"
-        return "help" if state.get("intent") == "help" else "agent"
+        return "help" if state.get("intent") == "help" else "select_schema"
 
     @staticmethod
     def _after_agent(state: AgentState) -> str:
@@ -255,6 +302,7 @@ class Agent:
         graph = StateGraph(AgentState)
         graph.add_node("load_context", self.load_context)
         graph.add_node("guard", self.guard)
+        graph.add_node("select_schema", self.select_schema)
         graph.add_node("agent", self.agent)
         graph.add_node("tools", self.call_tools)
         graph.add_node("respond", self.respond)
@@ -262,7 +310,10 @@ class Agent:
         graph.add_node("help", self.explain)
         graph.add_edge(START, "load_context")
         graph.add_edge("load_context", "guard")
-        graph.add_conditional_edges("guard", self._after_guard, ["agent", "help", "refuse"])
+        graph.add_conditional_edges(
+            "guard", self._after_guard, ["select_schema", "help", "refuse"]
+        )
+        graph.add_edge("select_schema", "agent")
         graph.add_conditional_edges("agent", self._after_agent, ["tools", "respond"])
         graph.add_conditional_edges("tools", self._after_tools, ["agent", "refuse"])
         graph.add_edge("respond", END)
