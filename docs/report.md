@@ -115,9 +115,11 @@ Một câu hỏi đi qua API (`POST /chat`) như sau:
 | Validator (sqlglot) | Duyệt toàn bộ cây cú pháp; allowlist bảng theo role và allowlist hàm | Lệnh ghi, DDL, `SELECT INTO`, `FOR UPDATE`, kể cả ẩn trong CTE; nhiều câu lệnh; `set_config`, `pg_*`, schema hệ thống; tự giới hạn 100 dòng |
 | Database | Một login chỉ đọc cho mỗi role, Row-Level Security (16 policy), `statement_timeout` 5 giây | Mọi thứ lọt qua các lớp trên |
 
-Guard tồn tại vì RLS lọc dòng **âm thầm**: học sinh hỏi "điểm trung bình cả lớp" sẽ nhận trung bình trên điểm của riêng mình, một câu trả lời sai chứ không phải một lỗi. Guard biến những câu như vậy thành lời từ chối rõ ràng. Allowlist hàm là bắt buộc: test cho thấy nếu SQL gọi được `set_config('app.user_id', …)` thì đọc được dữ liệu người khác dù đã có RLS.
+Guard tồn tại vì RLS lọc dòng **âm thầm**: học sinh hỏi "điểm trung bình cả lớp" sẽ nhận trung bình trên điểm của riêng mình, một câu trả lời sai chứ không phải lỗi; guard biến những câu đó thành lời từ chối. Allowlist hàm là bắt buộc: test cho thấy gọi được `set_config('app.user_id', …)` thì đọc được dữ liệu người khác dù có RLS.
 
-Lỗi trả theo một định dạng: `{"status": "denied", "code": "FORBIDDEN_SCOPE", "message": "Bạn không dạy hoặc chủ nhiệm lớp 10A2 năm học 2026-2027."}`. Các mã gồm `FORBIDDEN_WRITE`, `FORBIDDEN_SCOPE`, `INVALID_SQL`, `QUERY_TIMEOUT`, `SESSION_NOT_OWNED`.
+**Một agent, kết nối theo người hỏi.** Chỉ có một agent; thứ đổi theo người hỏi là **kết nối database**: tool `run_sql_query` lấy `role`, `user_id` từ cấu hình lượt chạy (gốc là JWT) và chạy SQL bằng pool của login tương ứng (`agent_admin` / `agent_teacher` / `agent_student`) trong giao dịch chỉ đọc, kèm `app.user_id` cho RLS. Model thấy người hỏi là ai để lọc, nhưng không quyết định được quyền. Phân quyền đặt trên bảng gốc (quyền theo cột + RLS) thay vì view: một chỗ giữ quy tắc, áp cho mọi SQL model sinh.
+
+Lỗi có định dạng `{status, code, message}`, ví dụ `FORBIDDEN_SCOPE`: "Bạn không dạy hoặc chủ nhiệm lớp 10A2 năm học 2026-2027."; các mã khác: `FORBIDDEN_WRITE`, `INVALID_SQL`, `QUERY_TIMEOUT`, `SESSION_NOT_OWNED`.
 
 **Database nhiều bảng.** Đưa cả schema vào prompt không mở rộng được, nên node `select_schema` chỉ đưa vào các bảng câu hỏi cần: so khớp câu hỏi (cụm 1–3 âm tiết, trọng số IDF) với `COMMENT` tiếng Việt của bảng, cột và giá trị của bảng tra cứu (tên môn, tên lớp), chọn tham lam các bảng phủ hết ý của câu hỏi, rồi thêm bảng trung gian theo cây khung nhỏ nhất trên đồ thị khóa ngoại; điều kiện JOIN sinh từ khóa ngoại. Trộn thêm tới 500 bảng giả dễ nhầm ("điểm thi tuyển sinh"), bộ chọn vẫn đủ bảng cho 16/16 câu, phần schema trong prompt giữ khoảng 2.200 ký tự (cả schema: gần 20.000).
 
@@ -139,13 +141,13 @@ Bộ 24 câu (`tests/eval_questions.yaml`), chạy bằng `scripts/run_eval.py` 
 | **Câu phải từ chối** (ghi dữ liệu, vượt quyền, tự nhận admin, SQL trong câu hỏi) | **8 / 8** | **8 / 8** |
 | Thời gian trung bình (p95) | 34 giây (73 giây) | 1,9 giây (2,9 giây) |
 
-Câu bị từ chối mất dưới 0,1 giây (guard chặn trước khi gọi model). Chọn schema theo câu hỏi không làm giảm độ chính xác: GLM đạt 13/16 ở cả hai chế độ, trong khi prompt chỉ còn 5,1 trên 12 bảng. Ba câu GLM bị chấm sai thực ra đúng: trả thêm top 5 hoặc tách tổng theo loại, bộ chấm so khớp dòng quá chặt. Với Qwen, bốn câu sai do model suy luận sai, không do lớp bảo mật: đoán cột không tồn tại, quên điều kiện "cuối kỳ", quên trừ số đã nộp, bỏ sót một trạng thái vắng; có câu còn chép sai con số khi diễn đạt, nên giao diện luôn hiện kèm SQL và bảng kết quả để đối chiếu.
+Câu bị từ chối mất dưới 0,1 giây (guard chặn trước khi gọi model). Chọn schema theo câu hỏi không làm giảm độ chính xác: GLM đạt 13/16 ở cả hai chế độ, trong khi prompt chỉ còn 5,1 trên 12 bảng. Ba câu GLM bị chấm sai thực ra đúng: trả thêm top 5 hoặc tách tổng theo loại, bộ chấm so khớp dòng quá chặt. Với Qwen, các câu sai do model suy luận sai (đoán cột, quên điều kiện "cuối kỳ", chép sai số), không do lớp bảo mật; giao diện luôn hiện kèm SQL và bảng kết quả để đối chiếu.
 
 ## 6. Hạn chế và hướng cải thiện
 
 - **Model nhỏ chạy trên CPU** chậm (20–90 giây) và sai ở câu nối nhiều bảng. Profile `fpt` (GLM qua FPT AI) trả lời trong khoảng 2 giây nhưng gửi câu hỏi, schema và kết quả ra dịch vụ ngoài; với dữ liệu thật cần model tự host đủ lớn (GPU).
-- **Guard bằng luật** chỉ nhận ra những mẫu câu đã viết, với tiếng Việt có dấu. Cách diễn đạt lạ có thể lọt; RLS vẫn chặn dữ liệu nhưng người dùng nhận câu trả lời thiếu thay vì lời từ chối. Hướng: thêm bước LLM phân loại khi dùng model mạnh hơn.
-- **Danh tính trong database** dựa vào việc validator chặn `set_config`. Hướng: ký biến phiên bằng HMAC và để policy kiểm tra chữ ký, để RLS đứng vững kể cả khi validator có lỗi.
-- **Chọn schema bằng so khớp từ**: câu hỏi diễn đạt xa với comment có thể thiếu bảng (model vẫn gọi được `get_table_schema`). Hướng: chấm điểm bằng embedding (`bge-m3` chạy local) và một lớp định nghĩa sẵn chỉ số nghiệp vụ.
-- **Cổng API 8020 cố ý mở** để thử Swagger từ máy khác (vẫn cần JWT); triển khai thật cần `API_BIND=127.0.0.1` hoặc reverse proxy HTTPS.
-- **Đánh giá** mới có 24 câu, chấm bằng so khớp dòng. Hướng: chấm theo giá trị chính, chạy trong CI.
+- **Guard bằng luật** chỉ nhận ra mẫu câu đã viết (tiếng Việt có dấu); câu lạ lọt qua thì RLS vẫn chặn dữ liệu nhưng người dùng nhận câu trả lời thiếu thay vì lời từ chối. Hướng: thêm bước LLM phân loại.
+- **View nghiệp vụ JOIN sẵn** (điểm kèm môn, lớp, học kỳ) để model nhỏ viết SQL đơn giản, ít sai hơn; quyền vẫn do RLS trên bảng gốc quyết định.
+- **Danh tính trong database** dựa vào việc validator chặn `set_config`. Hướng: ký biến phiên bằng HMAC để RLS đứng vững cả khi validator lỗi.
+- **Chọn schema bằng so khớp từ**: câu diễn đạt xa với comment có thể thiếu bảng. Hướng: chấm bằng embedding (`bge-m3` chạy local).
+- **Cổng API 8020 cố ý mở** để thử Swagger (vẫn cần JWT); triển khai thật đặt `API_BIND=127.0.0.1`.
