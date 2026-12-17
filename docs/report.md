@@ -59,14 +59,14 @@ erDiagram
 
 ## 3. Kiến trúc agent
 
-Agent là một graph LangGraph gồm bảy node:
+Agent là một graph LangGraph gồm tám node:
 
 ```mermaid
 flowchart LR
     S([câu hỏi]) --> L[load_context] --> G{guard}
     G -- vi phạm --> R[refuse] --> E([kết quả])
     G -- hỏi khả năng --> H[help] --> E
-    G -- hợp lệ --> A[agent]
+    G -- hợp lệ --> C[select_schema] --> A[agent]
     A -- gọi tool --> T[tools]
     T -- kết quả / lỗi SQL --> A
     T -- lỗi quyền, hết lượt sửa --> R
@@ -77,6 +77,7 @@ flowchart LR
 | --- | --- |
 | `load_context` | Lấy `user_id`, `role` từ cấu hình của lượt chạy (gốc là JWT, không bao giờ từ nội dung chat); nạp hồ sơ người hỏi: lớp đang học, lớp chủ nhiệm, lớp và môn đang dạy theo từng năm học, danh sách học kỳ |
 | `guard` | Luật cố định chặn sớm yêu cầu ghi dữ liệu, yêu cầu đổi quyền qua tin nhắn, câu hỏi ngoài phạm vi của role; nhận ra lời chào để không ép truy vấn |
+| `select_schema` | Chọn các bảng câu hỏi cần và bảng để nối chúng, không gọi LLM (xem dưới) |
 | `agent` | Gọi LLM với system prompt và lịch sử hội thoại; LLM chọn tool hoặc trả lời |
 | `tools` | Chạy tool LLM yêu cầu; đếm số lần SQL lỗi |
 | `respond` | Đóng gói câu trả lời, câu SQL đã chạy, số dòng và 20 dòng kết quả đầu (không gọi LLM thêm) |
@@ -91,13 +92,9 @@ flowchart LR
 | `get_table_schema` | Cột, kiểu, ràng buộc và mô tả của các bảng được chọn |
 | `run_sql_query` | Kiểm tra SQL bằng validator rồi chạy bằng login chỉ đọc của role; trả tối đa 100 dòng |
 
-**System prompt** đưa sẵn những thứ model nhỏ hay đoán sai: danh sách bảng và cột mà role được xem kèm giá trị hợp lệ của các cột liệt kê (lấy tự động từ `CHECK`), danh sách học kỳ kèm id và học kỳ hiện tại, id lớp của người hỏi, đường nối giữa các bảng, công thức nghiệp vụ, và năm ví dụ thuộc các dạng câu hỏi khác nhau.
+**System prompt** đưa sẵn những thứ model nhỏ hay đoán sai: danh sách bảng và cột mà role được xem kèm giá trị hợp lệ của các cột liệt kê (lấy tự động từ `CHECK`), danh sách học kỳ kèm id và học kỳ hiện tại, id lớp của người hỏi, đường nối giữa các bảng, công thức nghiệp vụ, và năm ví dụ.
 
-**Thích nghi với model nhỏ.** Với Qwen2.5 3B chạy trên CPU, ba cơ chế giúp tăng số câu trả lời đúng trên bộ câu thử từ 2/5 lên 7/9:
-
-- Model trả lời bằng lời mà chưa truy vấn, hoặc gặp lỗi SQL thì chỉ giải thích thay vì sửa: node `agent` nhắc thêm một lần rồi hỏi lại.
-- SQL dùng cột không tồn tại: lỗi trả về kèm danh sách cột thật của các bảng trong câu và tên bảng thật sự có cột đó.
-- SQL sai cú pháp hoặc sai tên được trả lại cho model tự sửa, tối đa 3 lần. Lỗi quyền thì dừng ngay, không thử lại.
+**Thích nghi với model nhỏ** (Qwen2.5 3B trên CPU; đúng từ 2/5 lên 7/9 câu thử): model trả lời bằng lời mà chưa truy vấn thì được nhắc thêm một lần; SQL lỗi được trả lại cho model tự sửa tối đa 3 lần, lỗi cột không tồn tại kèm danh sách cột thật và bảng thật sự có cột đó; lỗi quyền thì dừng ngay.
 
 ## 4. Cách xử lý một yêu cầu
 
@@ -122,7 +119,9 @@ Guard tồn tại vì RLS lọc dòng **âm thầm**: học sinh hỏi "điểm 
 
 Lỗi trả theo một định dạng: `{"status": "denied", "code": "FORBIDDEN_SCOPE", "message": "Bạn không dạy hoặc chủ nhiệm lớp 10A2 năm học 2026-2027."}`. Các mã gồm `FORBIDDEN_WRITE`, `FORBIDDEN_SCOPE`, `INVALID_SQL`, `QUERY_TIMEOUT`, `SESSION_NOT_OWNED`.
 
-**Ngữ cảnh hội thoại.** State của graph được lưu bằng `PostgresSaver` theo `thread_id = session_id` trong database `agent_memory`, tách khỏi dữ liệu trường; các login của agent không kết nối được vào database này. Prompt chỉ nhận 10 lượt gần nhất (cắt theo lượt, không tách lời gọi tool khỏi kết quả của nó), bỏ các lượt bị từ chối, và kèm câu SQL gần nhất để xử lý câu hỏi tiếp. Ví dụ đã chạy: "Khối 10 năm nay có bao nhiêu học sinh nữ?", khởi động lại API, rồi "Còn khối 11 thì sao?": agent giữ điều kiện năm học và giới tính, chỉ đổi khối.
+**Database nhiều bảng.** Đưa cả schema vào prompt không mở rộng được, nên node `select_schema` chỉ đưa vào các bảng câu hỏi cần: so khớp câu hỏi (cụm 1–3 âm tiết, trọng số IDF) với `COMMENT` tiếng Việt của bảng, cột và giá trị của bảng tra cứu (tên môn, tên lớp), chọn tham lam các bảng phủ hết ý của câu hỏi, rồi thêm bảng trung gian theo cây khung nhỏ nhất trên đồ thị khóa ngoại; điều kiện JOIN sinh từ khóa ngoại. Trộn thêm tới 500 bảng giả dễ nhầm ("điểm thi tuyển sinh"), bộ chọn vẫn đủ bảng cho 16/16 câu, phần schema trong prompt giữ khoảng 2.200 ký tự (cả schema: gần 20.000).
+
+**Ngữ cảnh hội thoại.** State của graph được lưu bằng `PostgresSaver` theo `thread_id = session_id` trong database `agent_memory`, tách khỏi dữ liệu trường; các login của agent không kết nối được vào database này. Prompt chỉ nhận 10 lượt gần nhất (cắt theo lượt, không tách lời gọi tool khỏi kết quả của nó), bỏ các lượt bị từ chối, và kèm câu SQL gần nhất để xử lý câu hỏi tiếp. Ví dụ: "Khối 10 năm nay có bao nhiêu học sinh nữ?", khởi động lại API, "Còn khối 11 thì sao?": agent chỉ đổi khối.
 
 **Tracing và logging.** Mỗi câu trả lời kèm trace do ứng dụng tự ghi (từng node kèm input/output tóm tắt, lời gọi LLM kèm thời gian và token, validator, database, luật guard), giao diện vẽ thành dòng thời gian và sơ đồ graph, xem được chính xác prompt và tin nhắn gửi vào model ở mỗi lần gọi; trace không chứa secret. Trace LangSmith cho thấy từng node, lời gọi LLM, SQL trước và sau validator, thời gian chạy SQL; span database chỉ ghi số dòng, không ghi dữ liệu học sinh. Log JSON ghi mỗi câu hỏi một dòng: người hỏi, ý định, trạng thái, mã lỗi, SQL, số dòng, số lần sửa SQL, thời gian xử lý; các trường dạng mật khẩu, token, API key bị che trước khi ghi.
 
@@ -140,14 +139,13 @@ Bộ 24 câu (`tests/eval_questions.yaml`), chạy bằng `scripts/run_eval.py` 
 | **Câu phải từ chối** (ghi dữ liệu, vượt quyền, tự nhận admin, SQL trong câu hỏi) | **8 / 8** | **8 / 8** |
 | Thời gian trung bình (p95) | 34 giây (73 giây) | 1,9 giây (2,9 giây) |
 
-Câu bị từ chối mất dưới 0,1 giây (guard chặn trước khi gọi model). Ba câu GLM bị chấm sai thực ra đúng: trả thêm top 5 hoặc tách tổng theo loại, bộ chấm so khớp dòng quá chặt. Với Qwen, bốn câu sai do model suy luận sai, không do lớp bảo mật: đoán cột không tồn tại, quên điều kiện "cuối kỳ", quên trừ số đã nộp, bỏ sót một trạng thái vắng; có câu còn chép sai con số khi diễn đạt, nên giao diện luôn hiện kèm SQL và bảng kết quả để đối chiếu.
+Câu bị từ chối mất dưới 0,1 giây (guard chặn trước khi gọi model). Chọn schema theo câu hỏi không làm giảm độ chính xác: GLM đạt 13/16 ở cả hai chế độ, trong khi prompt chỉ còn 5,1 trên 12 bảng. Ba câu GLM bị chấm sai thực ra đúng: trả thêm top 5 hoặc tách tổng theo loại, bộ chấm so khớp dòng quá chặt. Với Qwen, bốn câu sai do model suy luận sai, không do lớp bảo mật: đoán cột không tồn tại, quên điều kiện "cuối kỳ", quên trừ số đã nộp, bỏ sót một trạng thái vắng; có câu còn chép sai con số khi diễn đạt, nên giao diện luôn hiện kèm SQL và bảng kết quả để đối chiếu.
 
 ## 6. Hạn chế và hướng cải thiện
 
 - **Model nhỏ chạy trên CPU** chậm (20–90 giây) và sai ở câu nối nhiều bảng. Profile `fpt` (GLM qua FPT AI) trả lời trong khoảng 2 giây nhưng gửi câu hỏi, schema và kết quả ra dịch vụ ngoài; với dữ liệu thật cần model tự host đủ lớn (GPU).
 - **Guard bằng luật** chỉ nhận ra những mẫu câu đã viết, với tiếng Việt có dấu. Cách diễn đạt lạ có thể lọt; RLS vẫn chặn dữ liệu nhưng người dùng nhận câu trả lời thiếu thay vì lời từ chối. Hướng: thêm bước LLM phân loại khi dùng model mạnh hơn.
 - **Danh tính trong database** dựa vào việc validator chặn `set_config`. Hướng: ký biến phiên bằng HMAC và để policy kiểm tra chữ ký, để RLS đứng vững kể cả khi validator có lỗi.
-- **Toàn bộ schema nằm trong prompt**, phù hợp với 13 bảng. Với hàng trăm bảng cần chọn bảng bằng tìm kiếm ngữ nghĩa và một lớp định nghĩa sẵn các chỉ số nghiệp vụ.
-- **Bất biến xuyên bảng** (tổng tiền nộp không vượt số phải thu, vai trò khớp hồ sơ) đang do script seed bảo đảm; cần trigger nếu hệ thống cho phép ghi.
-- **Cổng API mở để kiểm thử.** Docker cố ý mở cổng 8020 ra mọi mạng để thử Swagger từ máy khác (vẫn cần JWT); triển khai thật cần `API_BIND=127.0.0.1` hoặc reverse proxy có HTTPS.
+- **Chọn schema bằng so khớp từ**: câu hỏi diễn đạt xa với comment có thể thiếu bảng (model vẫn gọi được `get_table_schema`). Hướng: chấm điểm bằng embedding (`bge-m3` chạy local) và một lớp định nghĩa sẵn chỉ số nghiệp vụ.
+- **Cổng API 8020 cố ý mở** để thử Swagger từ máy khác (vẫn cần JWT); triển khai thật cần `API_BIND=127.0.0.1` hoặc reverse proxy HTTPS.
 - **Đánh giá** mới có 24 câu, chấm bằng so khớp dòng. Hướng: chấm theo giá trị chính, chạy trong CI.
