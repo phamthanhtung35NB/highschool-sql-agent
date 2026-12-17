@@ -1,5 +1,7 @@
 # Highschool SQL Agent
 
+> **Chạy thử nhanh bằng một lệnh:** xem [HUONG-DAN-CHAY.md](HUONG-DAN-CHAY.md) (`scripts/setup.sh` tạo `.env`, chạy Docker và nạp dữ liệu trường THPT).
+
 AI Agent cho phép người dùng đặt câu hỏi bằng tiếng Việt để truy vấn dữ liệu của một trường trung học phổ thông. Agent phân tích yêu cầu, xác định dữ liệu cần lấy, sinh và thực thi SQL thông qua các tool, đồng thời từ chối mọi yêu cầu vượt quyền hoặc làm thay đổi dữ liệu.
 
 ## Domain: quản lý trường THPT
@@ -144,6 +146,22 @@ docker compose --profile seed run --rm seed   # nạp dữ liệu mẫu, chỉ l
 ```
 
 Mở `http://localhost:8030`, chọn một tài khoản demo. API mở ra ngoài có chủ ý để kiểm thử: từ máy khác vào `http://<địa-chỉ-máy>:8020/docs` (Swagger); đóng lại bằng `API_BIND=127.0.0.1` trong `.env`. Container API đọc `config/config.yaml` (mount từ máy, sửa xong `docker compose restart api`); profile trỏ tới `localhost` nghĩa là Ollama trên máy host. Xem log từng câu hỏi: `docker compose logs -f api`.
+
+### Đưa lên server cho người khác thử (Cloudflare Tunnel)
+
+```bash
+# Máy đang chạy: đóng gói dữ liệu và phiên (không gồm .env)
+scripts/export_data.sh                      # -> backup/<thời gian>/
+# chép backup/<thời gian>/ và .env sang server (scp), lấy code bằng git clone
+
+# Server: trong .env đặt API_BIND=127.0.0.1 và API_ROOT_PATH=/api
+docker compose up -d db                     # volume trống: schema, login theo vai trò, RLS
+scripts/import_data.sh backup/<thời gian>   # nạp dữ liệu + phiên, so số dòng
+docker compose up -d --build api web
+cloudflared tunnel run <tên-tunnel>         # hostname trỏ tới http://localhost:8030
+```
+
+Người dùng vào `https://<tên miền>` (giao diện) và `https://<tên miền>/api/docs` (Swagger). nginx giới hạn 10 câu hỏi/phút mỗi IP và 60 câu/phút toàn hệ thống. Chi tiết: [system-design.md §8.3](docs/system-design.md#83-đưa-lên-server-cho-người-ngoài-thử-cloudflare-tunnel).
 
 ### Cách dùng khác
 

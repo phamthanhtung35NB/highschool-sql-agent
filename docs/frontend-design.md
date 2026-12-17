@@ -138,7 +138,7 @@ Frontend không bao giờ gửi `role` hay `user_id`: backend lấy từ JWT.
 | Môi trường | Cách chạy |
 | --- | --- |
 | Phát triển | API: `uv run uvicorn app.api.main:app --port 8020`; giao diện: `cd frontend && npm install && npm run dev` rồi mở `http://localhost:5173`. Vite chuyển tiếp `/api` tới `http://127.0.0.1:8020` (đổi bằng `VITE_API_TARGET`) |
-| Docker | Build ảnh từ `frontend/Dockerfile`; nginx phục vụ bản build và chuyển tiếp `/api` tới service API trong `docker-compose.yml` |
+| Docker | Build ảnh từ `frontend/Dockerfile`; nginx phục vụ bản build và chuyển tiếp `/api` tới service API trong `docker-compose.yml`. nginx giới hạn tốc độ `/api/chat` và `/api/auth/login` theo IP (lấy từ `CF-Connecting-IP` khi chạy sau Cloudflare Tunnel), trả 429 kèm thông báo JSON mà giao diện hiện như lỗi thường (`system-design.md` mục 8.3) |
 
 ## 8. Kiểm thử
 
