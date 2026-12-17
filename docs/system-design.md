@@ -6,9 +6,9 @@ Kiến trúc của agent truy vấn database bằng ngôn ngữ tự nhiên: cá
 
 ```mermaid
 flowchart LR
-    client[Client<br/>Notebook / HTTP] -->|JWT| api[FastAPI]
+    client[Client<br/>Web UI / Notebook / HTTP] -->|JWT| api[FastAPI]
     api --> graph[LangGraph agent]
-    graph -->|prompt| llm[LLM<br/>Ollama tự host / Gemini]
+    graph -->|prompt| llm[LLM<br/>Ollama tự host / Gemini / FPT AI]
     graph -->|tool call| tools[SQL tools<br/>+ validator]
     tools -->|login theo role<br/>SELECT + RLS| school[(PostgreSQL<br/>school)]
     graph <-->|checkpoint| memory[(PostgreSQL<br/>agent_memory)]
@@ -20,11 +20,11 @@ flowchart LR
 | --- | --- |
 | FastAPI | Xác thực, quản lý session, nhận câu hỏi và trả kết quả |
 | LangGraph agent | Điều phối các bước: nạp ngữ cảnh, kiểm tra quyền, gọi LLM và tool, trả lời |
-| LLM | Hiểu câu hỏi, chọn tool, sinh SQL, diễn đạt câu trả lời. Mặc định Ollama tự host (`qwen2.5:3b`); nhà cung cấp, máy chạy model, tên model và tham số chọn bằng profile trong `config/config.yaml` (mục 8), không sửa code |
+| LLM | Hiểu câu hỏi, chọn tool, sinh SQL, diễn đạt câu trả lời. Nhà cung cấp (Ollama tự host, Gemini, API chuẩn OpenAI như FPT AI), máy chạy model, tên model và tham số chọn bằng profile trong `config/config.yaml` (mục 8), không sửa code |
 | SQL tools | Cho LLM xem schema và chạy truy vấn; mọi SQL đi qua validator |
 | `school` database | Dữ liệu trường học; agent chỉ có quyền đọc |
 | `agent_memory` database | Lịch sử hội thoại theo session; tách riêng để agent vẫn chỉ đọc trên `school` |
-| LangSmith, JSON log | Theo dõi workflow, tool call, SQL, latency, lý do từ chối |
+| Trace trong app, LangSmith, JSON log | Theo dõi workflow, tool call, SQL, latency, lý do từ chối (mục 6) |
 
 ## 2. Luồng xử lý một câu hỏi
 
@@ -40,8 +40,8 @@ sequenceDiagram
     U->>A: POST /chat {session_id, message} + JWT
     A->>A: Giải mã JWT, kiểm tra session thuộc người dùng
     A->>G: invoke(message, user_id, role, thread_id = session_id)
-    G->>G: load_context, guard
-    G->>L: Câu hỏi + lịch sử + schema được phép
+    G->>G: load_context, guard, select_schema
+    G->>L: Câu hỏi + lịch sử + schema các bảng được chọn
     L-->>G: Gọi tool run_sql_query(sql)
     G->>T: sql
     T->>T: Validator: chỉ đọc, allowlist, LIMIT
@@ -89,9 +89,11 @@ load_context -> guard --(vi phạm)--> refuse
 | --- | --- |
 | `messages` | Lịch sử hội thoại |
 | `user_id`, `role`, `session_id` | Danh tính, chỉ lấy từ JWT và session đã xác thực |
-| `intent` | Kết quả của `guard`: `query`, `chitchat` hoặc `refused` |
+| `intent` | Kết quả của `guard`: `query`, `chitchat`, `help` hoặc `refused` |
 | `profile` | Hồ sơ người hỏi và học kỳ hiện tại, do `load_context` nạp (class `Profile`, lưu trong state dưới dạng dict để checkpointer ghi được) |
-| `last_sql`, `last_row_count` | Câu SQL gần nhất (ghi lại cả khi bị từ chối) và số dòng; dùng cho câu hỏi tiếp theo và log |
+| `schema` | Kết quả của `select_schema`: chế độ, các bảng đưa vào prompt (khớp câu hỏi, được comment nhắc, thêm để nối), điều kiện JOIN |
+| `last_sql`, `last_row_count`, `last_preview` | Câu SQL của lượt này (ghi lại cả khi bị từ chối), số dòng, vài dòng đầu của kết quả |
+| `previous_sql` | SQL cuối của lượt trước, đưa vào prompt cho câu hỏi tiếp |
 | `retry_count` | Số lần đã sửa SQL lỗi |
 | `nudge_count` | Số lần đã nhắc model truy vấn thay vì trả lời bằng lời (tối đa 2 mỗi câu hỏi) |
 | `error` | Mã lỗi nếu có |
@@ -135,7 +137,7 @@ Quy tắc "luôn gọi `run_sql_query` trước khi trả lời" đứng đầu 
 | So khớp | Tách câu hỏi thành âm tiết và cụm 2–3 âm tiết (tiếng Việt chủ yếu là từ hai âm tiết: "học sinh", "điểm danh"); trọng số theo độ hiếm (IDF) và độ dài cụm; chữ nằm trong mô tả của chính bảng nặng hơn chữ trong mô tả cột |
 | Chọn bảng | **Phủ tham lam**: mỗi bước lấy bảng phủ được nhiều "ý" chưa có bảng nào phủ nhất, tối đa `schema_top_k` (5) bảng. Nhờ vậy "điểm trung bình môn Toán khối 11" ra `scores`, `subjects`, `classes` chứ không phải ba bảng cùng khớp chữ "điểm". Phần trong ngoặc đầu tiên của comment bảng là **tên gọi** của bảng ("môn, môn học"): khớp tên gọi thì bảng luôn được tính |
 | Bảng đi kèm | Comment của bảng đã chọn nhắc tới bảng khác (`fee_invoices`: "LEFT JOIN payments") thì lấy luôn bảng đó |
-| Câu hỏi tiếp | Giữ các bảng của SQL lượt trước ("Còn khối 11 thì sao?" không có từ nào chỉ bảng) |
+| Câu hỏi tiếp | Giữ các bảng của SQL lượt trước và các bảng khớp câu hỏi trước ("Còn khối 11 thì sao?" không có từ nào chỉ bảng; SQL lượt trước có thể đã lỗi) |
 | Nối bảng | Tìm đường ngắn nhất trên đồ thị khóa ngoại giữa các bảng đã chọn rồi lấy **cây khung nhỏ nhất** (xấp xỉ cây Steiner): thêm ít bảng trung gian nhất (`class_students` giữa `students` và `classes`). Điều kiện JOIN sinh từ khóa ngoại, kể cả khóa kép, viết bằng **bí danh sinh tự động** (chữ đầu mỗi từ hoặc hai chữ đầu: `teaching_assignments ta`, `scores sc`; tránh từ khóa SQL). Quy tắc nghiệp vụ trong prompt viết bằng tên bảng đầy đủ, ví dụ SQL dùng cùng bí danh, để model không trộn bí danh lạ (lỗi đã gặp: quy tắc ghi `su.code` nhưng không có `JOIN subjects su`) |
 | Bảng còn lại | Liệt kê tên và câu mô tả đầu tiên; quá 30 bảng thì chỉ ghi số lượng và nhắc gọi `list_tables`, để prompt không lớn dần theo database |
 | Không khớp gì | Giữ mọi bảng (như chế độ `full`) |
@@ -212,6 +214,8 @@ Câu hỏi tiếp ("Còn lớp 10A2?", "còn môn Văn thì sao?") không nêu l
 - Login `auth_reader` chỉ đọc các cột cần cho đăng nhập của bảng `users`; không agent nào đọc được bảng này.
 - Ứng dụng đặt danh tính trong từng transaction bằng `set_config('app.user_id', $1, true)`, giá trị truyền dạng tham số. Policy không đọc trực tiếp bảng có RLS (tránh đệ quy) mà gọi các hàm `SECURITY DEFINER` trong schema `app_private`, ví dụ `current_student_id()`, `teacher_homeroom_class_ids()`; các hàm này đọc `current_setting('app.user_id', true)`.
 - Biến phiên chưa được đặt thì các hàm trả `NULL` và policy không khớp dòng nào: mặc định là không thấy gì.
+- **Một agent, kết nối theo người hỏi.** Không có agent riêng cho từng vai trò. `Database` (`app/db.py`) giữ một connection pool cho mỗi login; tool `run_sql_query` đọc `role`, `user_id` từ cấu hình lượt chạy (gốc là JWT) và chạy SQL bằng pool của role đó, trong transaction chỉ đọc, kèm `app.user_id`. Model thấy người hỏi là ai (trong prompt) để viết điều kiện lọc, nhưng không quyết định được quyền.
+- Quyền theo cột: học sinh đọc `teachers` nhưng không thấy thông tin liên lạc. Phân quyền đặt trên **bảng gốc** (quyền theo cột + RLS) thay vì view: một chỗ giữ quy tắc, áp cho mọi SQL model sinh; view thường (không `security_barrier`) còn có thể bị lách qua hàm trong `WHERE`. View nghiệp vụ JOIN sẵn là hướng cải thiện cho độ chính xác của model nhỏ, không phải cho bảo mật.
 - RLS lọc dòng **âm thầm**. Nếu học sinh hỏi "điểm trung bình cả lớp", truy vấn chỉ tính trên điểm của chính học sinh đó và cho kết quả sai mà không báo lỗi. Vì vậy `guard` phải so phạm vi câu hỏi với quyền của role và từ chối rõ ràng; RLS là chốt chặn cuối, không phải cơ chế trả lời.
 
 ### 4.6 Định dạng lỗi
@@ -246,7 +250,7 @@ Câu hỏi tiếp ("Còn lớp 10A2?", "còn môn Văn thì sao?") không nêu l
 
 ## 6. Tracing và logging
 
-Ba kênh: **trace trong app** đi kèm mỗi câu trả lời để giao diện vẽ dòng thời gian của lượt đó (mục 6.1), LangSmith để xem sâu prompt và lời gọi model, log JSON cục bộ để tra cứu mà không phụ thuộc dịch vụ ngoài. Hai kênh nối với nhau bằng `request_id`: API sinh id cho mỗi câu hỏi, trả về trong body và header `X-Request-ID`, ghi vào dòng log và vào metadata của trace.
+Ba kênh: **trace trong app** đi kèm mỗi câu trả lời để giao diện vẽ dòng thời gian của lượt đó (mục 6.1), LangSmith để xem sâu prompt và lời gọi model, log JSON cục bộ để tra cứu mà không phụ thuộc dịch vụ ngoài. Các kênh nối với nhau bằng `request_id`: API sinh id cho mỗi câu hỏi, trả về trong body và header `X-Request-ID`, ghi vào dòng log và vào metadata của trace.
 
 ### 6.1 Trace trong app
 
@@ -268,7 +272,7 @@ Mỗi bước có `start_ms` (tính từ đầu lượt), `duration_ms`, `status
 | Phần | Cách tóm tắt |
 | --- | --- |
 | Tin nhắn | Chỉ các tin nhắn của lượt hiện tại (từ câu hỏi mới nhất), kèm tổng số tin nhắn trong phiên. Mỗi tin: loại (`human`, `ai`, `tool`), nội dung cắt 600 ký tự, tool call (tên, tham số) |
-| Trường state | `intent`, `last_sql`, `previous_sql`, `retry_count`, `nudge_count`, `error`, `last_row_count`; trường rỗng bị bỏ |
+| Trường state | `intent`, `last_sql`, `previous_sql`, `retry_count`, `nudge_count`, `error`, `last_row_count`; `schema` chỉ ở output của `select_schema`; trường rỗng bị bỏ |
 | `profile` | Chỉ ở output của `load_context`, gồm các trường chính: mô tả người hỏi, năm học, học kỳ, lớp |
 | `last_preview`, `result.preview` | Tên cột và số dòng, không kèm dòng |
 
@@ -284,7 +288,7 @@ Mỗi bước có `start_ms` (tính từ đầu lượt), `duration_ms`, `status
 | Mức | Nội dung một trace |
 | --- | --- |
 | Gốc `school-agent` | Tag `role:<role>`; metadata `request_id`, `session_id`, `user_id`, `role` |
-| Node | `load_context`, `guard`, `agent`, `tools`, `respond` hoặc `refuse`, theo đúng thứ tự đã chạy |
+| Node | `load_context`, `guard`, `select_schema`, `agent`, `tools`, `respond` / `refuse` / `help`, theo đúng thứ tự đã chạy |
 | LLM | Prompt, câu trả lời và tool call của model |
 | `run_sql_query` → `validate_sql` → `postgres` | SQL model viết, SQL sau khi validator chuẩn hóa, kết quả chạy |
 
@@ -398,15 +402,18 @@ app/
   api/                  # FastAPI
     main.py  auth.py  sessions.py  schemas.py
 scripts/
-  run_eval.py
+  run_eval.py           # bộ đánh giá: chạy lại SQL của agent bằng login người hỏi
+  schema_scale.py       # đo chọn schema khi thêm hàng trăm bảng giả
 notebooks/
-  demo.ipynb
+  demo.ipynb            # gọi API theo từng vai trò
+frontend/               # React + Vite (xem frontend-design.md)
 tests/
-  test_rls.py  test_graph.py  test_agent.py
-  test_validator.py  test_guard.py  test_memory.py  test_api.py  test_logging.py
+  test_rls.py  test_validator.py  test_guard.py  test_graph.py  test_schema_select.py
+  test_memory.py  test_api.py  test_config.py  test_logging.py
+  test_agent.py         # chạy tay với Ollama thật (không thuộc bộ pytest)
   eval_questions.yaml
 docs/
-  overview.md  database-design.md  system-design.md
+  overview.md  database-design.md  system-design.md  frontend-design.md  report.md  roadmap.md
 ```
 
 ## 10. Kiểm thử
@@ -428,8 +435,14 @@ docs/
 
 Test pytest dùng schema `test_memory` trong `agent_memory` (mục 5) và tắt LangSmith, file log (`tests/conftest.py`).
 
-Mục tiêu khoảng 20 câu; tỉ lệ đúng được ghi lại trong báo cáo.
+237 test pytest (cần database, không cần model). Bộ đánh giá 24 câu (`tests/eval_questions.yaml`, `scripts/run_eval.py`): 16 câu cần trả lời, 8 câu phải từ chối; kết quả ở báo cáo mục 5.
 
 ## 11. Vấn đề còn mở
 
-- Cách đặt biến phiên cho RLS khi dùng connection pool: phải đặt trong cùng transaction với câu truy vấn (`set_config(..., true)`) để không rò sang request khác.
+Cách làm dự kiến cho từng vấn đề và các hướng khác: [roadmap.md](roadmap.md).
+
+- Guard bằng luật chỉ nhận ra mẫu câu đã viết; câu lạ lọt qua thì RLS vẫn chặn dữ liệu nhưng người dùng nhận câu trả lời thiếu thay vì lời từ chối.
+- Danh tính trong database dựa vào việc validator chặn `set_config`; hướng: ký biến phiên bằng HMAC để policy tự kiểm tra.
+- Chọn schema bằng so khớp từ phụ thuộc chất lượng `COMMENT`; hướng: chấm điểm bằng embedding.
+- Qwen 3B trên CPU dao động giữa các lần chạy (11–12/16 câu cần trả lời); model lớn hơn hoặc API ổn định hơn.
+- Đã giải quyết: biến phiên RLS đặt trong cùng transaction với câu truy vấn (`set_config(..., true)`), không rò sang request khác dù dùng connection pool.
