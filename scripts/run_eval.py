@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+import sqlglot
 import yaml
 from langgraph.checkpoint.memory import InMemorySaver
 
@@ -110,6 +111,30 @@ def evaluate(item: dict, result: dict, agent: Agent, uid: int, role: str) -> tup
     good = rows_match(agent_rows, ref_rows, expect.get("ordered", False))
     return good, "" if good else f"rows differ: agent {agent_rows[:3]} vs expected {ref_rows[:3]}"
 
+def reference_tables(sql: str) -> set[str]:
+    tree = sqlglot.parse_one(sql, read="postgres")
+    ctes = {cte.alias_or_name for cte in tree.find_all(sqlglot.exp.CTE)}
+    return {t.name for t in tree.find_all(sqlglot.exp.Table)} - ctes
+
+
+def schema_stats(item: dict, result: dict) -> dict[str, Any]:
+    """Tables put in the prompt, whether they cover the reference SQL, tokens sent."""
+    trace = result.get("trace") or {}
+    nodes = [s for s in trace.get("steps", []) if s.get("kind") == "node"]
+    step = next((s for s in nodes if s.get("name") == "select_schema"), None)
+    schema = ((step or {}).get("detail", {}).get("output") or {}).get("schema") or {}
+    tables = schema.get("tables") or []
+    reference = (item.get("expect") or {}).get("reference_sql")
+    covered = reference_tables(reference) <= set(tables) if reference and tables else None
+    return {
+        "schema_mode": schema.get("mode"),
+        "schema_tables": len(tables) if tables else None,
+        "schema_covers_reference": covered,
+        "tokens_in": trace.get("tokens_in"),
+        "llm_calls": trace.get("llm_calls"),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", help="comma-separated question ids")
@@ -150,6 +175,7 @@ def main() -> int:
             "latency_s": round(latency, 1),
             "sql_retries": state.get("retry_count", 0),
             "reminders": state.get("nudge_count", 0),
+            **schema_stats(item, result),
             "result": result,
         }
         records.append(record)
@@ -160,7 +186,7 @@ def main() -> int:
     out = ROOT / "eval"
     out.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
-    summary = summarise(records, model or "?")
+    summary = summarise(records, f"{model or '?'} · schema_mode={settings.schema_mode}")
     (out / f"results-{stamp}.json").write_text(
         json.dumps(records, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
     )
@@ -194,6 +220,17 @@ def summarise(records: list[dict], model: str) -> str:
         lines.append(
             f"Thời gian trả lời: trung bình {statistics.mean(latencies):.1f} s, "
             f"p95 {p95:.1f} s. Câu bị từ chối: dưới 0,1 s (chặn trước khi gọi model)."
+        )
+    asked = [r for r in answerable if r.get("schema_tables")]
+    if asked:
+        covered = [r for r in asked if r.get("schema_covers_reference") is not None]
+        tokens = [r["tokens_in"] for r in asked if r.get("tokens_in")]
+        mean_tables = statistics.mean(r["schema_tables"] for r in asked)
+        lines.append(
+            f"Schema trong prompt: trung bình {mean_tables:.1f} "
+            f"bảng; đủ bảng của SQL đáp án {sum(r['schema_covers_reference'] for r in covered)} / "
+            f"{len(covered)} câu"
+            + (f"; token vào trung bình {statistics.mean(tokens):,.0f} / câu." if tokens else ".")
         )
     failed = [r for r in records if not r["passed"]]
     if failed:

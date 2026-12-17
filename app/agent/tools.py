@@ -16,6 +16,7 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, tool
 
+from app.agent.schema_select import SchemaIndex
 from app.agent.trace import EVENT_DB, EVENT_VALIDATOR, emit
 from app.config import Role
 from app.db import Database
@@ -55,6 +56,9 @@ _ALL_COLUMNS_SQL = """
     WHERE attrelid = ANY(%s::regclass[]) AND attnum > 0 AND NOT attisdropped
 """
 
+# Tables up to this size have their text values indexed for schema selection.
+LOOKUP_MAX_ROWS = 200
+
 _ENUM_CHECK = re.compile(r"\(\(?(\w+)\s*=\s*ANY\s*\(ARRAY\[(.+?)\]\)\)")
 _QUOTED = re.compile(r"'([^']*)'::")
 
@@ -75,6 +79,7 @@ class SchemaCatalog:
         self._tables: dict[Role, dict[str, str]] = {}
         self._overview: dict[Role, str] = {}
         self._lines: dict[Role, dict[str, str]] = {}
+        self._index: dict[Role, SchemaIndex] = {}
 
     def tables(self, role: Role, user_id: int) -> dict[str, str]:
         if role not in self._tables:
@@ -138,6 +143,44 @@ class SchemaCatalog:
         if unknown:
             parts.append(f"Không có quyền xem hoặc không tồn tại: {', '.join(unknown)}")
         return "\n\n".join(parts)
+
+    def index(self, role: Role, user_id: int) -> SchemaIndex:
+        """Search index over the tables the role can read (see schema_select)."""
+        if role not in self._index:
+            tables = self.tables(role, user_id)
+            names = list(tables)
+            columns = self._columns(role, user_id, names)
+            self._index[role] = SchemaIndex.build(
+                tables,
+                columns,
+                self._constraints(role, user_id, names),
+                self._lookup_values(role, user_id, columns),
+            )
+        return self._index[role]
+
+    def _lookup_values(
+        self, role: Role, user_id: int, columns: dict[str, list[list]]
+    ) -> dict[str, list[str]]:
+        """Distinct text values of small tables (subject, class, department names...).
+
+        Users name these in questions ("môn Toán", "lớp 11A2"); indexing them lets the
+        question find the table. Read with the role's own login, so RLS still applies.
+        Large tables (students, scores...) are skipped: their values are data, not names.
+        """
+        values: dict[str, list[str]] = {}
+        for table, cols in columns.items():
+            text_columns = [c[0] for c in cols if c[1] in ("text", "character varying")]
+            if not text_columns:
+                continue
+            count = self.db.run_readonly(role, user_id, f'SELECT count(*) FROM "{table}"')
+            if count.rows[0][0] > LOOKUP_MAX_ROWS:
+                continue
+            picks = ", ".join(f'"{c}"::text' for c in text_columns)
+            rows = self.db.run_readonly(
+                role, user_id, f'SELECT {picks} FROM "{table}"', max_rows=LOOKUP_MAX_ROWS
+            ).rows
+            values[table] = sorted({str(v) for row in rows for v in row if v})
+        return values
 
     def table_lines(self, role: Role, user_id: int) -> dict[str, str]:
         """Overview line per visible table, keyed by table name."""

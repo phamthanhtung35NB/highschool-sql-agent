@@ -8,24 +8,26 @@ import { DetailList, KIND_LABELS, Message, StateView, ToolCalls, ms, stepLabel }
 
 const NODES = {
   load_context: [65, 110],
-  guard: [200, 110],
-  agent: [370, 110],
-  tools: [530, 110],
-  respond: [370, 28],
-  help: [200, 200],
-  refuse: [450, 200],
+  guard: [195, 110],
+  select_schema: [335, 110],
+  agent: [485, 110],
+  tools: [640, 110],
+  respond: [485, 28],
+  help: [195, 200],
+  refuse: [560, 200],
 };
 
 // [from, to, svg path] — the edges of the compiled graph (app/agent/graph.py).
 const EDGES = [
-  ['load_context', 'guard', 'M120,110 L143,110'],
-  ['guard', 'agent', 'M255,110 L313,110'],
-  ['guard', 'help', 'M200,125 L200,183'],
-  ['guard', 'refuse', 'M232,125 L402,184'],
-  ['agent', 'tools', 'M425,103 Q450,84 473,103'],
-  ['tools', 'agent', 'M475,118 Q450,137 427,118'],
-  ['agent', 'respond', 'M370,95 L370,45'],
-  ['tools', 'refuse', 'M515,125 L468,183'],
+  ['load_context', 'guard', 'M120,110 L138,110'],
+  ['guard', 'select_schema', 'M250,110 L278,110'],
+  ['select_schema', 'agent', 'M390,110 L428,110'],
+  ['guard', 'help', 'M195,125 L195,183'],
+  ['guard', 'refuse', 'M228,125 L508,185'],
+  ['agent', 'tools', 'M540,103 Q562,84 583,103'],
+  ['tools', 'agent', 'M585,118 Q562,137 542,118'],
+  ['agent', 'respond', 'M485,95 L485,45'],
+  ['tools', 'refuse', 'M625,125 L592,183'],
 ];
 
 function GraphDiagram({ path, selectedName, onPick }) {
@@ -33,7 +35,7 @@ function GraphDiagram({ path, selectedName, onPick }) {
   path.forEach((name) => (counts[name] = (counts[name] || 0) + 1));
   const taken = new Set(path.slice(1).map((name, i) => `${path[i]}>${name}`));
   return (
-    <svg className="graph-svg" viewBox="0 0 600 225" role="img" aria-label="Sơ đồ graph của agent">
+    <svg className="graph-svg" viewBox="0 0 710 225" role="img" aria-label="Sơ đồ graph của agent">
       <defs>
         {['idle', 'taken'].map((kind) => (
           <marker key={kind} id={`arrow-${kind}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -121,6 +123,68 @@ function LlmCall({ step, number, systemPrompt }) {
           {step.detail.error && <DetailList values={{ error: step.detail.error }} />}
         </div>
       </div>
+    </section>
+  );
+}
+
+// What select_schema chose: tables matched by the question (with the words that
+// matched), tables named by a comment, tables added to join, and the joins.
+// The chosen schema is drawn by SchemaChoice; the output column would repeat it.
+function withoutSchema(output) {
+  if (!output) return output;
+  const { schema: _schema, ...rest } = output;
+  return Object.keys(rest).length ? rest : { schema: 'xem phần "Bảng đưa vào prompt" ở trên' };
+}
+
+function SchemaChoice({ schema }) {
+  if (!schema) return null;
+  if (schema.mode === 'full') {
+    return (
+      <section className="trace-section">
+        <h4>Schema đưa vào prompt</h4>
+        <p className="small">Chế độ full: cả {schema.tables.length} bảng role được xem.</p>
+      </section>
+    );
+  }
+  const matched = Object.entries(schema.matched || {});
+  return (
+    <section className="trace-section schema-choice">
+      <h4>
+        Bảng đưa vào prompt: {schema.tables.length} / {schema.visible ?? '?'}
+        {schema.fallback && <span className="muted small"> · không khớp gì, giữ mọi bảng</span>}
+      </h4>
+      <ul className="schema-list">
+        {matched.map(([table, terms]) => (
+          <li key={table}>
+            <code className="schema-table schema-table--matched">{table}</code>
+            <span className="muted small">khớp: {terms.slice(0, 4).join(', ')}</span>
+          </li>
+        ))}
+        {(schema.referenced || []).map((table) => (
+          <li key={table}>
+            <code className="schema-table">{table}</code>
+            <span className="muted small">được nhắc trong comment của bảng đã chọn</span>
+          </li>
+        ))}
+        {(schema.added_for_joins || []).map((table) => (
+          <li key={table}>
+            <code className="schema-table">{table}</code>
+            <span className="muted small">thêm để nối các bảng trên</span>
+          </li>
+        ))}
+      </ul>
+      {schema.joins?.length > 0 && (
+        <>
+          <div className="muted small">Cách nối (sinh từ khóa ngoại):</div>
+          <ul className="schema-joins">
+            {schema.joins.map((j) => (
+              <li key={j}>
+                <code>{j}</code>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }
@@ -222,6 +286,8 @@ export function NodeDialog({ trace, selected, onSelect, onClose }) {
           </span>
         </h3>
 
+        {step.name === 'select_schema' && <SchemaChoice schema={step.detail.output?.schema} />}
+
         {llmCalls.map(({ s, index }, i) => (
           <LlmCall key={index} step={s} number={i + 1} systemPrompt={trace.system_prompt} />
         ))}
@@ -246,7 +312,10 @@ export function NodeDialog({ trace, selected, onSelect, onClose }) {
 
         <div className="io-columns">
           <StateView title="Input (state node nhận)" value={step.detail.input} />
-          <StateView title="Output (state node cập nhật)" value={step.detail.output} />
+          <StateView
+            title="Output (state node cập nhật)"
+            value={step.name === 'select_schema' ? withoutSchema(step.detail.output) : step.detail.output}
+          />
         </div>
       </div>
     </dialog>

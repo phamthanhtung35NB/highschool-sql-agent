@@ -53,7 +53,7 @@ MAX_ITEMS = 60
 # State fields shown in node inputs and outputs, besides messages and profile.
 _STATE_FIELDS = (
     "user_id", "role", "session_id", "intent", "last_sql", "previous_sql",
-    "retry_count", "nudge_count", "last_row_count", "error",
+    "retry_count", "nudge_count", "last_row_count", "error", "schema",
 )
 _PROFILE_FIELDS = ("who", "school_year", "semester", "class_name", "homeroom", "teaching")
 
@@ -121,7 +121,8 @@ def summarize_state(value: Any, *, is_input: bool) -> dict[str, Any]:
             summary["messages_total"] = len(messages)
             messages = messages[start:]
         summary["messages"] = [_message(m) for m in messages]
-    fields = _STATE_FIELDS if not is_input else _STATE_FIELDS[3:]  # identity: output only
+    # Identity and the chosen schema are shown where they are produced (output only).
+    fields = _STATE_FIELDS if not is_input else [f for f in _STATE_FIELDS[3:] if f != "schema"]
     for key in fields:
         if value.get(key) is not None:
             summary[key] = value[key]

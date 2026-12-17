@@ -53,6 +53,8 @@ def load_yaml_settings(path: Path | None = None) -> dict[str, Any]:
         "max_rows": agent.get("max_rows"),
         "max_sql_retries": agent.get("max_sql_retries"),
         "history_turns": agent.get("history_turns"),
+        "schema_mode": agent.get("schema_mode"),
+        "schema_top_k": agent.get("schema_top_k"),
         "jwt_expire_minutes": api.get("jwt_expire_minutes"),
         "cors_origins": api.get("cors_origins"),
         "log_level": logging.get("level"),
@@ -154,6 +156,10 @@ class Settings(BaseSettings):
     max_rows: int = 100
     max_sql_retries: int = 3
     history_turns: int = 10
+    # "full": every table the role can read goes into the prompt. "retrieve": only the
+    # tables matched to the question plus those needed to join them (schema_select).
+    schema_mode: Literal["full", "retrieve"] = "full"
+    schema_top_k: int = 5
 
     @classmethod
     def settings_customise_sources(
