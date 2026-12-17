@@ -26,7 +26,9 @@ services:
       - ./db/rls.sql:/docker-entrypoint-initdb.d/04-rls.sql:ro
       - ./db/memory.sh:/docker-entrypoint-initdb.d/05-memory.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      # Over TCP: during first-run initialisation the temporary server only listens on
+      # the socket, so this stays unhealthy until the init scripts have finished.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
