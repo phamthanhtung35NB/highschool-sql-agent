@@ -107,3 +107,13 @@ def test_message_length_is_limited(client: TestClient) -> None:
         "/chat", headers=headers, json={"session_id": session, "message": "x" * 1001}
     )
     assert response.status_code == 422
+
+
+def test_swagger_works_behind_the_api_prefix(client: TestClient) -> None:
+    """Behind nginx the API lives under /api and nginx strips the prefix (API_ROOT_PATH)."""
+    behind_proxy = TestClient(client.app, root_path="/api")
+
+    docs = behind_proxy.get("/docs")
+    assert docs.status_code == 200 and "/api/openapi.json" in docs.text
+    assert behind_proxy.get("/openapi.json").json()["servers"] == [{"url": "/api"}]
+    assert behind_proxy.get("/health").json() == {"status": "ok"}  # routes need no prefix

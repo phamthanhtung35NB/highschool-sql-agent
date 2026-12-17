@@ -34,3 +34,6 @@ logs/
 
 # Evaluation outputs
 eval/
+
+# Data exports (scripts/export_data.sh)
+backup/

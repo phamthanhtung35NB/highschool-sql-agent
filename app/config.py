@@ -144,6 +144,10 @@ class Settings(BaseSettings):
     jwt_secret: SecretStr | None = None
     jwt_expire_minutes: int = 480
     cors_origins: str = ""  # comma-separated; empty when the UI is served from the same origin
+    # Path prefix under which a proxy serves the API (nginx: /api), so Swagger at
+    # /api/docs loads /api/openapi.json and "Try it out" calls /api/... Empty when the
+    # API is reached directly (localhost:8020/docs).
+    api_root_path: str = ""
 
     # Observability: JSON logs, and LangSmith traces when a key is configured.
     log_level: str = "INFO"
