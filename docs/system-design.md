@@ -370,6 +370,19 @@ docker compose --profile seed run --rm seed   # nạp dữ liệu mẫu (lần �
 docker compose logs -f api                    # log JSON của từng câu hỏi
 ```
 
+### 8.3 Đưa lên server cho người ngoài thử (Cloudflare Tunnel)
+
+| Bước | Cách làm |
+| --- | --- |
+| Đóng gói dữ liệu | `scripts/export_data.sh` trên máy đang chạy: dữ liệu trường **chỉ phần dữ liệu** (schema, login theo role, RLS do script khởi tạo tạo lại) và database `agent_memory` (phiên, tin nhắn, checkpoint), kèm số dòng từng bảng. `.env` không nằm trong gói, chép sang server riêng |
+| Khôi phục | Server: `docker compose up -d db` trên volume trống → `scripts/import_data.sh <thư mục>` (dữ liệu trường nạp bằng owner, phiên nạp bằng `memory_owner` trước khi API chạy lần đầu; so số dòng với bản xuất, từ chối nếu database đã có dữ liệu) → `docker compose up -d --build api web` |
+| Mở ra Internet | `cloudflared` cài trên server trỏ vào `http://localhost:8030` (web). Cổng web và database chỉ mở trên `127.0.0.1`; đặt `API_BIND=127.0.0.1` để đóng cổng API, mọi truy cập đi qua nginx |
+| Swagger | `API_ROOT_PATH=/api` trong `.env` của server: FastAPI biết mình nằm sau tiền tố `/api` của nginx, nên `https://<tên miền>/api/docs` tải đúng schema và "Try it out" gọi đúng đường dẫn. Để trống khi chạy trực tiếp (`localhost:8020/docs`) |
+| Giới hạn tốc độ | nginx giới hạn `/api/chat` theo IP người dùng (10 câu/phút, dồn tối đa 5) và cho cả hệ thống (60 câu/phút), `/api/auth/login` 20 lần/phút mỗi IP; vượt thì trả 429 kèm thông báo JSON. Sau Cloudflare mọi request đến từ cloudflared trên máy, nên IP lấy từ header `CF-Connecting-IP` (không giả được vì cổng web chỉ mở trên `127.0.0.1`) |
+
+- Giao diện bản demo tự đăng nhập admin và dữ liệu là dữ liệu giả, nên chủ ý mở công khai; giới hạn tốc độ để link bị chia sẻ rộng cũng không đốt hết hạn mức của model trả tiền (profile `fpt`).
+- Bản thật: bỏ tự đăng nhập, đặt Cloudflare Access hoặc đăng nhập thật trước giao diện (`roadmap.md`).
+
 ## 9. Cấu trúc mã nguồn
 
 ```text
@@ -403,6 +416,8 @@ app/
     main.py  auth.py  sessions.py  schemas.py
 scripts/
   run_eval.py           # bộ đánh giá: chạy lại SQL của agent bằng login người hỏi
+  setup.sh              # cài một lệnh: .env ngẫu nhiên, Docker, nạp dữ liệu mẫu khi database trống
+  export_data.sh  import_data.sh   # đóng gói / khôi phục dữ liệu và phiên khi chuyển server
   schema_scale.py       # đo chọn schema khi thêm hàng trăm bảng giả
 notebooks/
   demo.ipynb            # gọi API theo từng vai trò
