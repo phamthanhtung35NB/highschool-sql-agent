@@ -78,10 +78,11 @@ Lượt đang chờ hiện đồng hồ; lượt cũ không có trace hiện "L�
 
 | Phần | Nội dung |
 | --- | --- |
-| Sơ đồ graph | Vẽ đủ 7 node và các cạnh của graph (SVG). Node và cạnh lượt này đi qua được tô màu, kèm số lần chạy; node chưa chạy mờ đi. Bấm node để chọn |
+| Sơ đồ graph | Vẽ đủ 8 node và các cạnh của graph (SVG). Node và cạnh lượt này đi qua được tô màu, kèm số lần chạy; node chưa chạy mờ đi. Bấm node để chọn |
 | Các lần chạy | Dãy node theo thứ tự đã chạy (agent lần 1, 2, 3…), nút trước/sau |
 | Gửi vào model (chỉ `agent`) | Mỗi lời gọi model: system prompt (thu gọn, mở ra xem toàn bộ), từng tin nhắn gửi vào theo vai (người hỏi, model, tool, lời nhắc), tool được gắn; rồi thứ model trả về (nội dung hoặc tool call kèm SQL), token, thời gian |
 | Bước con (`tools`) | Tool, validator (SQL sau chuẩn hóa), PostgreSQL (thời gian, số dòng), lỗi |
+| Bảng được chọn (chỉ `select_schema`) | Số bảng đưa vào prompt trên số bảng role được xem; bảng khớp câu hỏi kèm cụm từ đã khớp, bảng được comment nhắc tới, bảng thêm để nối; các điều kiện JOIN sinh từ khóa ngoại |
 | Input / Output | Hai cột: state node nhận và phần state node cập nhật |
 
 ## 4. Cấu trúc thư mục

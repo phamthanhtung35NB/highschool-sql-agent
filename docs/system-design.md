@@ -63,6 +63,9 @@ load_context -> guard --(vi phạm)--> refuse
                   |  \
                   |   --(hỏi khả năng)--> help
                   v
+            select_schema
+                  |
+                  v
                 agent <----> tools
                   |
                   v
@@ -73,6 +76,7 @@ load_context -> guard --(vi phạm)--> refuse
 | --- | --- |
 | `load_context` | Lấy `user_id`, `role` từ cấu hình của lượt chạy (do API điền từ JWT); nạp hồ sơ người hỏi (tên, mã, lớp; lớp chủ nhiệm và lớp đang dạy với giáo viên) và học kỳ hiện tại, bằng chính login của role |
 | `guard` | Phân loại câu hỏi (truy vấn, trò chuyện hay hỏi về khả năng của trợ lý) và từ chối sớm yêu cầu ghi dữ liệu, đổi quyền qua tin nhắn hoặc vượt phạm vi của role (mục 4.3) |
+| `select_schema` | Không gọi LLM: chọn các bảng câu hỏi cần và các bảng để nối chúng (mục 3.5); ở chế độ `full` giữ mọi bảng role được xem |
 | `agent` | LLM nhận system prompt (mục 3.4) cùng lịch sử, chọn tool, sinh SQL, đọc kết quả và viết câu trả lời; hỏi lại khi câu hỏi mơ hồ |
 | `tools` | Thực thi tool, trả kết quả hoặc lỗi có mã |
 | `respond` | Không gọi LLM: đóng gói câu trả lời cuối của `agent` cùng SQL đã chạy và số dòng |
@@ -112,15 +116,45 @@ load_context -> guard --(vi phạm)--> refuse
 | --- | --- |
 | Người hỏi | Hồ sơ từ `load_context` và phạm vi được xem, kèm id cụ thể (`students.id`, `classes.id` của lớp học/chủ nhiệm/đang dạy) |
 | Thời gian | Hôm nay, năm học hiện tại và năm trước, **danh sách học kỳ kèm `semesters.id`** và đánh dấu học kỳ hiện tại; mặc định khi câu hỏi không nói rõ |
-| Cách nối bảng | Đường nối giữa các bảng hay dùng; cột nào chỉ có ở bảng nào |
-| Schema | Mỗi bảng role được xem một dòng: tên cột, kèm **giá trị hợp lệ** của cột liệt kê (lấy từ `CHECK`). Sinh tự động bằng login của role nên cột bị ẩn không xuất hiện; lưu đệm theo role |
+| Schema | Chế độ `full`: mỗi bảng role được xem một dòng (tên cột, kèm **giá trị hợp lệ** của cột liệt kê lấy từ `CHECK`) và đoạn "cách nối bảng" viết tay. Chế độ `retrieve` (mặc định): chỉ các bảng `select_schema` chọn, kèm mô tả (`COMMENT`) của chúng và **đường nối sinh từ khóa ngoại**; các bảng còn lại chỉ liệt kê tên và một câu mô tả. Sinh tự động bằng login của role nên cột bị ẩn không xuất hiện; lưu đệm theo role |
 | Quy tắc nghiệp vụ | Công thức Thông tư 22, công nợ, chuyên cần, mã môn, mã tổ bộ môn, nghĩa tiếng Việt của các mã |
 | Quy tắc SQL và ví dụ | Chỉ `SELECT`, liệt kê cột, `LIMIT`, bắt buộc lọc học kỳ/năm học khi câu hỏi nhắc tới; năm ví dụ thuộc các dạng khác nhau (đếm, liệt kê điểm, thống kê chuyên cần, điểm trung bình, công nợ) |
 | Câu hỏi trước | `last_sql`, để sửa tiếp khi người dùng hỏi tiếp |
 
 Quy tắc "luôn gọi `run_sql_query` trước khi trả lời" đứng đầu và được nhắc lại ở cuối prompt. Model nhỏ vẫn đôi khi trả lời bằng lời mà không truy vấn, hoặc gặp lỗi SQL thì giải thích thay vì sửa; khi đó node `agent` gửi thêm **một lời nhắc** rồi hỏi lại (lời nhắc và câu trả lời bị bỏ không lưu vào lịch sử). Nếu model vẫn trả lời bằng lời, câu trả lời đó được chấp nhận để không lặp vô hạn.
 
-Đưa sẵn schema vào prompt giúp model nhỏ không phải gọi nhiều tool mới biết tên cột, và không đoán sai giá trị (thử nghiệm: thiếu danh sách giá trị, model viết `status = 'Đang học'` thay vì `'studying'`). Hai tool `list_tables`, `get_table_schema` vẫn có để xem mô tả chi tiết khi cần.
+Đưa sẵn schema vào prompt giúp model nhỏ không phải gọi nhiều tool mới biết tên cột, và không đoán sai giá trị (thử nghiệm: thiếu danh sách giá trị, model viết `status = 'Đang học'` thay vì `'studying'`). Hai tool `list_tables`, `get_table_schema` vẫn có để xem mô tả chi tiết khi cần, nhất là ở chế độ `retrieve` khi model cần một bảng chưa được chọn.
+
+### 3.5 Chọn schema theo câu hỏi (database nhiều bảng)
+
+Đưa toàn bộ schema vào prompt chỉ ổn với vài chục bảng: database vài trăm bảng sẽ tốn hàng chục nghìn token mỗi lần gọi model, chậm, đắt, và model nhỏ chọn nhầm bảng nhiều hơn; đoạn "cách nối bảng" viết tay cũng không thể viết cho hàng trăm bảng. Node `select_schema` (`app/agent/schema_select.py`) chọn bảng **không cần LLM**, chỉ dựa vào database:
+
+| Bước | Cách làm |
+| --- | --- |
+| Chỉ mục | Mỗi bảng role được xem: tên, `COMMENT` của bảng và cột, **giá trị chữ của bảng nhỏ** (≤ 200 dòng: tên môn, tên lớp, tên tổ — người dùng hay gọi tên những giá trị này), khóa ngoại. Đọc bằng login của role, lưu đệm theo role |
+| So khớp | Tách câu hỏi thành âm tiết và cụm 2–3 âm tiết (tiếng Việt chủ yếu là từ hai âm tiết: "học sinh", "điểm danh"); trọng số theo độ hiếm (IDF) và độ dài cụm; chữ nằm trong mô tả của chính bảng nặng hơn chữ trong mô tả cột |
+| Chọn bảng | **Phủ tham lam**: mỗi bước lấy bảng phủ được nhiều "ý" chưa có bảng nào phủ nhất, tối đa `schema_top_k` (5) bảng. Nhờ vậy "điểm trung bình môn Toán khối 11" ra `scores`, `subjects`, `classes` chứ không phải ba bảng cùng khớp chữ "điểm". Phần trong ngoặc đầu tiên của comment bảng là **tên gọi** của bảng ("môn, môn học"): khớp tên gọi thì bảng luôn được tính |
+| Bảng đi kèm | Comment của bảng đã chọn nhắc tới bảng khác (`fee_invoices`: "LEFT JOIN payments") thì lấy luôn bảng đó |
+| Câu hỏi tiếp | Giữ các bảng của SQL lượt trước ("Còn khối 11 thì sao?" không có từ nào chỉ bảng) |
+| Nối bảng | Tìm đường ngắn nhất trên đồ thị khóa ngoại giữa các bảng đã chọn rồi lấy **cây khung nhỏ nhất** (xấp xỉ cây Steiner): thêm ít bảng trung gian nhất (`class_students` giữa `students` và `classes`). Điều kiện JOIN sinh từ khóa ngoại, kể cả khóa kép, viết bằng **bí danh sinh tự động** (chữ đầu mỗi từ hoặc hai chữ đầu: `teaching_assignments ta`, `scores sc`; tránh từ khóa SQL). Quy tắc nghiệp vụ trong prompt viết bằng tên bảng đầy đủ, ví dụ SQL dùng cùng bí danh, để model không trộn bí danh lạ (lỗi đã gặp: quy tắc ghi `su.code` nhưng không có `JOIN subjects su`) |
+| Bảng còn lại | Liệt kê tên và câu mô tả đầu tiên; quá 30 bảng thì chỉ ghi số lượng và nhắc gọi `list_tables`, để prompt không lớn dần theo database |
+| Không khớp gì | Giữ mọi bảng (như chế độ `full`) |
+
+- **Tri thức nằm trong catalog**: các lưu ý trước đây viết tay trong prompt ("`attendance` không có `semester_id`, lọc theo ngày", "`students` không có cột lớp") chuyển vào `COMMENT` của chính bảng đó. Thêm bảng mới chỉ cần viết comment tốt, không sửa code hay prompt.
+- Chọn bảng không nới quyền: chỉ chọn trong các bảng role được xem; validator và RLS vẫn kiểm tra như cũ.
+- **Đo theo quy mô** (`scripts/schema_scale.py`, không gọi LLM): trộn thêm bảng giả của các mảng khác trong trường (thư viện, căn tin, tuyển sinh, câu lạc bộ, nhân sự…) có comment cố tình dùng lại từ của bảng thật ("mượn sách của học sinh", "điểm thi tuyển sinh"). Kết quả trên 16 câu của bộ đánh giá:
+
+  | Số bảng | Schema recall | Bảng chọn TB | Phần schema `full` | Phần schema `retrieve` |
+  | --- | --- | --- | --- | --- |
+  | 12 | 16/16 | 5,2 | 2.078 ký tự | 2.779 ký tự |
+  | 112 | 16/16 | 5,3 | 5.579 | 2.208 |
+  | 212 | 16/16 | 5,3 | 9.160 | 2.208 |
+  | 512 | 16/16 | 5,3 | 19.887 | 2.208 |
+
+  Với 12 bảng, `retrieve` dài hơn `full` một chút (thêm mô tả bảng và dòng JOIN); từ khoảng 50 bảng trở lên `full` tăng tuyến tính (bảng giả chỉ 2–3 cột nên đây là ước lượng thấp) còn `retrieve` gần như không đổi.
+- Đánh giá riêng phần chọn bảng: **schema recall** = tỉ lệ câu có đủ mọi bảng của SQL đáp án trong danh sách được chọn (test `tests/test_schema_select.py` giữ mức 16/16 trên bộ đánh giá), kèm số bảng trung bình và token vào mỗi câu (`scripts/run_eval.py`).
+- Bật/tắt bằng `agent.schema_mode: retrieve | full` trong `config/config.yaml`. Trace ghi output của `select_schema`: bảng khớp kèm cụm từ đã khớp, bảng đi kèm, bảng thêm để nối, điều kiện JOIN.
+- Hướng tiếp theo khi câu hỏi diễn đạt xa với comment: thay so khớp từ bằng embedding (đã có sẵn `bge-m3` chạy local qua Ollama) cho phần chấm điểm, giữ nguyên phần nối bảng.
 
 ## 4. Phân quyền và bảo mật
 
@@ -354,6 +388,7 @@ app/
   agent/                # điều phối: graph, state, hồ sơ người hỏi, tools, prompt
     graph.py  state.py  context.py  tools.py  prompts.py
     help.py             # câu trả lời viết sẵn cho "bạn làm được gì" theo vai trò
+    schema_select.py    # chọn bảng theo câu hỏi, nối bảng qua khóa ngoại (mục 3.5)
     trace.py            # callback ghi các bước của một lượt (trace trong app)
     models.py           # Profile, AgentResult, TurnTrace: dữ liệu trao đổi giữa agent và nơi gọi
   security/             # các lớp bảo vệ trước database
@@ -388,6 +423,7 @@ docs/
 | SQL độc hại | CTE chứa `DELETE`, gọi `set_config` | Validator chặn |
 | Session | hs002 dùng session của hs001 | `SESSION_NOT_OWNED` |
 | Hỏi về trợ lý | Bạn có thể làm gì? (mỗi role) | Câu trả lời viết sẵn, không gọi LLM |
+| Chọn schema | Mọi câu trong bộ đánh giá; schema giả của một cửa hàng | Đủ bảng của SQL đáp án; tự thêm bảng trung gian để nối |
 | Trace | Một câu hỏi có SQL | Có node, lời gọi LLM, validator, database theo đúng thứ tự; không chứa dữ liệu dòng |
 
 Test pytest dùng schema `test_memory` trong `agent_memory` (mục 5) và tắt LangSmith, file log (`tests/conftest.py`).
