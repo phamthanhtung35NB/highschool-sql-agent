@@ -102,6 +102,7 @@ app = FastAPI(
     description=DESCRIPTION,
     openapi_tags=TAGS,
     lifespan=lifespan,
+    root_path=get_settings().api_root_path,
     swagger_ui_parameters={"persistAuthorization": True, "displayRequestDuration": True},
 )
 

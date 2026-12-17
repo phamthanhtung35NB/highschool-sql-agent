@@ -52,6 +52,8 @@ services:
       LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
       # Non-secret settings and LLM profiles come from the mounted config/config.yaml.
       LLM_PROFILE: ${LLM_PROFILE:-}
+      # Set to /api on a server reached through nginx (Swagger at /api/docs).
+      API_ROOT_PATH: ${API_ROOT_PATH:-}
       # Profiles pointing at localhost mean the host machine, seen from the container.
       LLM_LOCALHOST_ALIAS: host.docker.internal
     extra_hosts:
