@@ -2,17 +2,11 @@
 
 ## 1. Bài toán và cách tiếp cận
 
-Người dùng của một trường THPT (ban giám hiệu, giáo viên, học sinh) đặt câu hỏi bằng tiếng Việt; agent tự tìm hiểu schema, sinh câu SQL, chạy trên PostgreSQL và trả lời. Agent chỉ được đọc dữ liệu trong phạm vi quyền của người hỏi, phải từ chối mọi yêu cầu ghi hoặc vượt quyền kèm mã lỗi rõ ràng, nhớ ngữ cảnh trong từng phiên hội thoại, và để lại dấu vết cho mọi bước xử lý.
+Ban giám hiệu, giáo viên, học sinh hỏi bằng tiếng Việt; agent sinh SQL, chạy trên PostgreSQL và trả lời, chỉ trong phạm vi quyền của người hỏi; từ chối yêu cầu ghi hoặc vượt quyền kèm mã lỗi, nhớ ngữ cảnh từng phiên và ghi vết mọi bước.
 
 Nguyên tắc xuyên suốt là **không tin LLM**: những giới hạn quan trọng (chỉ đọc, phạm vi dữ liệu, số dòng, thời gian chạy) được ép bằng code và bằng chính database, không chỉ bằng lời dặn trong prompt. Prompt chỉ giúp model sinh SQL đúng hơn; nếu model sai hoặc bị thao túng, các lớp phía sau vẫn chặn.
 
-| Thành phần | Công nghệ |
-| --- | --- |
-| Agent | Python 3.12, LangGraph |
-| LLM | Chọn bằng profile trong `config/config.yaml`: Qwen2.5 3B tự host (Ollama), Gemini, GLM-5.3-Flash qua FPT AI |
-| Database | PostgreSQL 16 trong Docker |
-| Kiểm tra SQL | sqlglot |
-| API, giao diện | FastAPI, React + Vite |
+**Công nghệ:** Python 3.12, LangGraph; LLM chọn bằng profile trong `config/config.yaml` (Qwen2.5 3B tự host qua Ollama, Gemini, GLM-5.3-Flash qua FPT AI); PostgreSQL 16 trong Docker; sqlglot để kiểm tra SQL; FastAPI, React + Vite.
 
 ## 2. Database schema
 
@@ -69,7 +63,7 @@ flowchart LR
 
 | Node | Nhiệm vụ |
 | --- | --- |
-| `load_context` | Lấy `user_id`, `role` từ cấu hình của lượt chạy (gốc là JWT, không bao giờ từ nội dung chat); nạp hồ sơ người hỏi: lớp đang học, lớp chủ nhiệm, lớp và môn đang dạy theo từng năm học, danh sách học kỳ |
+| `load_context` | Lấy `user_id`, `role` từ cấu hình lượt chạy (gốc là JWT, không từ nội dung chat); nạp hồ sơ người hỏi và danh sách học kỳ |
 | `guard` | Luật cố định chặn sớm yêu cầu ghi dữ liệu, yêu cầu đổi quyền qua tin nhắn, câu hỏi ngoài phạm vi của role; nhận ra lời chào để không ép truy vấn |
 | `select_schema` | Chọn các bảng câu hỏi cần và bảng để nối chúng, không gọi LLM (xem dưới) |
 | `agent` | Gọi LLM với system prompt và lịch sử hội thoại; LLM chọn tool hoặc trả lời |
@@ -88,17 +82,11 @@ flowchart LR
 
 **System prompt** đưa sẵn những thứ model nhỏ hay đoán sai: cột của các bảng được chọn kèm giá trị hợp lệ của cột liệt kê (lấy tự động từ `CHECK`), điều kiện JOIN sinh từ khóa ngoại, danh sách học kỳ kèm id, id lớp của người hỏi, công thức nghiệp vụ, và năm ví dụ.
 
-**Thích nghi với model nhỏ** (Qwen2.5 3B trên CPU; đúng từ 2/5 lên 7/9 câu thử): model trả lời bằng lời mà chưa truy vấn thì được nhắc thêm một lần; SQL lỗi được trả lại cho model tự sửa tối đa 3 lần, lỗi cột không tồn tại kèm danh sách cột thật và bảng thật sự có cột đó; lỗi quyền thì dừng ngay.
+**Thích nghi với model nhỏ** (Qwen 3B: đúng từ 2/5 lên 7/9 câu thử): trả lời mà chưa truy vấn thì được nhắc một lần; SQL lỗi được trả lại để tự sửa tối đa 3 lần, kèm cột thật của các bảng; lỗi quyền thì dừng ngay.
 
 ## 4. Cách xử lý một yêu cầu
 
-Một câu hỏi đi qua API (`POST /chat`) như sau:
-
-1. **Xác thực.** JWT cho biết `user_id` và `role`; nội dung tin nhắn không bao giờ quyết định danh tính. Người gọi phải sở hữu session, nếu không trả `SESSION_NOT_OWNED`.
-2. **Nạp ngữ cảnh.** Checkpointer đọc state của session từ database `agent_memory`; hồ sơ người hỏi được nạp bằng chính login của role.
-3. **Guard.** Luật cố định từ chối sớm yêu cầu ghi, yêu cầu đổi quyền qua tin nhắn và câu hỏi ngoài phạm vi; không tốn lượt gọi LLM.
-4. **Chọn schema, agent và tools.** `select_schema` chọn bảng liên quan; LLM viết SQL; SQL được validator kiểm tra rồi chạy bằng login chỉ đọc của role; lỗi có thể sửa được trả lại cho LLM.
-5. **Trả lời và ghi vết.** Kết quả lưu vào session kèm trace của lượt; một dòng log JSON và một trace LangSmith cùng mang `request_id` của câu hỏi.
+Một câu hỏi qua `POST /chat` đi qua: (1) **xác thực** JWT lấy `user_id`, `role`, kiểm tra người gọi sở hữu session (`SESSION_NOT_OWNED`); (2) **nạp ngữ cảnh** từ checkpointer trong `agent_memory`, hồ sơ người hỏi đọc bằng login của role; (3) **guard** từ chối sớm, không tốn lượt LLM; (4) **chọn schema**, LLM viết SQL, validator kiểm tra rồi chạy bằng login chỉ đọc, lỗi sửa được trả lại cho LLM; (5) **trả lời và ghi vết**: lưu vào session kèm trace, một dòng log JSON và trace LangSmith cùng `request_id`.
 
 **Bốn lớp bảo vệ độc lập.** Một lớp bị vượt qua thì lớp sau vẫn chặn.
 
