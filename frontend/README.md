@@ -15,7 +15,7 @@ npm run dev        # http://localhost:5173
 ```
 
 Vite chuyển tiếp `/api/*` tới `http://127.0.0.1:8020`; đổi bằng biến `VITE_API_TARGET`.
-Màn đăng nhập có sẵn các tài khoản demo của dữ liệu mẫu để chọn vai trò.
+Bản demo tự đăng nhập tài khoản `admin` khi chưa có token; đổi tài khoản bằng ô **Vai trò** trên thanh đầu (màn `/dang-nhap` vẫn dùng được, có sẵn các tài khoản demo). Panel **Trace** bên phải vẽ các bước của từng lượt hỏi; bấm một node để mở sơ đồ graph và input/output.
 
 ## Build
 
