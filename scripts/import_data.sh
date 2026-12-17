@@ -21,6 +21,24 @@ MEMORY_DB=${MEMORY_DB:-agent_memory}
 pg() { docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" "$@"; }
 q() { pg psql -U "$POSTGRES_USER" -d "$1" -tA -c "$2"; }
 
+# On a fresh volume the init scripts first run on a temporary server that only listens
+# on the local socket; wait for the real server (TCP) and for the last init script
+# (db/memory.sh creates agent_memory) before touching anything.
+db_ready() {
+    pg pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$SCHOOL_DB" 2>/dev/null || return 1
+    [ "$(q postgres "SELECT count(*) FROM pg_database WHERE datname = '$MEMORY_DB'" 2>/dev/null)" = "1" ]
+}
+echo "waiting for the database to finish initialising"
+tries=0
+until db_ready; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 60 ]; then
+        echo "database not ready after 3 minutes: see docker compose logs db" >&2
+        exit 1
+    fi
+    sleep 3
+done
+
 existing=$(q "$SCHOOL_DB" "SELECT count(*) FROM users")
 if [ "$existing" != "0" ]; then
     echo "school database already has data ($existing users); restore needs a fresh volume" >&2
