@@ -1,5 +1,7 @@
 import { formatCell, formatSeconds, sqlTokens } from '@/utils/format';
 
+import { Markdown } from './Markdown';
+
 const CODE_LABELS = {
   FORBIDDEN_WRITE: 'Không cho phép ghi dữ liệu',
   FORBIDDEN_SCOPE: 'Ngoài phạm vi được xem',
@@ -77,7 +79,7 @@ export function ResultCard({ result }) {
   }
   return (
     <div className="bubble bubble--answer">
-      <p className="answer">{result.answer}</p>
+      <Markdown className="answer" text={result.answer} />
       {result.sql && <SqlBlock sql={result.sql} />}
       <ResultTable preview={result.preview} rowCount={result.row_count} />
       {meta.length > 0 && <div className="meta">{meta.join(' · ')}</div>}
