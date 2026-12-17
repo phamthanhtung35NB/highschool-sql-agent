@@ -1133,3 +1133,45 @@ button.bubble--question {
   font-family: var(--font);
   font-weight: 400;
 }
+
+.schema-list,
+.schema-joins {
+  list-style: none;
+  margin: 4px 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.schema-list li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.schema-table {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--paper-soft);
+  border: 1px solid var(--rule);
+}
+
+.schema-table--matched {
+  background: var(--info-soft);
+  color: var(--info);
+  border-color: var(--info);
+}
+
+.schema-joins code {
+  font-size: 11.5px;
+  word-break: break-word;
+}
+
+.graph-node--ran.graph-node--select_schema rect {
+  fill: #efe9f7;
+  stroke: #7b5ea7;
+}
