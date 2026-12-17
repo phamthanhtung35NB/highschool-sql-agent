@@ -150,7 +150,7 @@ Agent chỉ đọc dữ liệu, nên các bất biến này không bị phá tro
 3. **Tiền `BIGINT` theo đơn vị VND**: tiền Việt không có phần lẻ.
 4. **Cột `attempt` nằm trong khóa duy nhất của điểm**: một học kỳ có nhiều điểm thường xuyên, thiếu cột này thì điểm thường xuyên thứ hai sẽ trùng khóa với điểm đầu tiên.
 5. **Giá trị liệt kê dùng `TEXT` + `CHECK`** thay vì `ENUM`: dễ thêm giá trị, và LLM đọc được danh sách giá trị hợp lệ ngay trong định nghĩa ràng buộc.
-6. **Mô tả nghiệp vụ đặt trong `COMMENT`** của bảng và cột: tool `get_table_schema` đọc trực tiếp, nên mô tả luôn đi cùng schema, không cần tài liệu riêng cho agent.
+6. **Mô tả nghiệp vụ đặt trong `COMMENT`** của bảng và cột: tool `get_table_schema` đọc trực tiếp, nên mô tả luôn đi cùng schema, không cần tài liệu riêng cho agent. Comment cũng là nguồn để agent **chọn bảng theo câu hỏi** (`system-design.md` mục 3.5), nên viết theo quy ước: phần trong ngoặc đầu tiên của comment bảng liệt kê các cách người dùng gọi bảng đó (`Subjects graded by score (môn, môn học): ...`), và ghi luôn lưu ý khi truy vấn (`attendance` không có `semester_id`, lọc theo ngày; `fee_invoices` LEFT JOIN `payments`).
 7. **Múi giờ `Asia/Ho_Chi_Minh`** cho database: `CURRENT_DATE` trong truy vấn "học kỳ này" phải theo giờ Việt Nam.
 
 ## 7. Chỉ mục
